@@ -1,6 +1,6 @@
-import { getCustomConnector } from "./custom-connectors.js";
-import { loadCustomCreds } from "./custom-connectors.js";
-import { loadTokens } from "../oauth/store.js";
+import { getCustomConnector, loadCustomCreds } from "./custom-connectors.js";
+import { loadTokens, saveTokens } from "../oauth/store.js";
+import { refreshUpstreamToken } from "../oauth/upstream-mcp-oauth.js";
 
 const HOP_BY_HOP = new Set([
   "connection",
@@ -27,6 +27,16 @@ function filteredHeaders(request) {
   return headers;
 }
 
+async function fetchWithTimeout(url, init, timeoutMs = 30_000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function proxyCustomMcp(request, env, userId, connectorId) {
   const connector = await getCustomConnector(env, userId, connectorId);
   if (!connector?.url) {
@@ -34,11 +44,12 @@ export async function proxyCustomMcp(request, env, userId, connectorId) {
   }
 
   const headers = filteredHeaders(request);
+  const secret = env.NEXUS_TOKEN_ENCRYPTION_SECRET || env.NEXUS_INTERNAL_AUTH_SECRET;
+  let storedToken = null;
   if (!headers.has("authorization")) {
-    const secret = env.NEXUS_TOKEN_ENCRYPTION_SECRET || env.NEXUS_INTERNAL_AUTH_SECRET;
-    const token = await loadTokens(env, `custom:${connectorId}`, userId, secret).catch(() => null);
-    if (token?.access_token) {
-      headers.set("authorization", `${token.token_type || "Bearer"} ${token.access_token}`);
+    storedToken = await loadTokens(env, `custom:${connectorId}`, userId, secret).catch(() => null);
+    if (storedToken?.access_token) {
+      headers.set("authorization", `${storedToken.token_type || "Bearer"} ${storedToken.access_token}`);
     } else {
       const creds = await loadCustomCreds(env, userId, connectorId).catch(() => null);
       if (creds?.type === "bearer" && creds.value) {
@@ -57,7 +68,30 @@ export async function proxyCustomMcp(request, env, userId, connectorId) {
   if (contentType) headers.set("content-type", contentType);
 
   try {
-    const upstream = await fetch(connector.url, { method, headers, body });
+    let upstream = await fetchWithTimeout(connector.url, { method, headers, body });
+
+    // Silent OAuth refresh + single retry on 401 for custom OAuth MCP connectors
+    if (upstream.status === 401 && storedToken?.refresh_token && (storedToken.token_endpoint || connector.tokenEndpoint)) {
+      try {
+        const refreshed = await refreshUpstreamToken({
+          tokenEndpoint: storedToken.token_endpoint || connector.tokenEndpoint,
+          clientId: storedToken.client_id || null,
+          clientSecret: storedToken.client_secret || null,
+          tokenEndpointAuthMethod: storedToken.token_endpoint_auth_method || "none",
+          refreshToken: storedToken.refresh_token,
+          resource: storedToken.resource || connector.url,
+        });
+        if (refreshed?.access_token) {
+          const merged = { ...storedToken, ...refreshed, refresh_token: refreshed.refresh_token || storedToken.refresh_token };
+          await saveTokens(env, `custom:${connectorId}`, merged, userId, secret);
+          headers.set("authorization", `${merged.token_type || "Bearer"} ${merged.access_token}`);
+          upstream = await fetchWithTimeout(connector.url, { method, headers, body });
+        }
+      } catch (refreshErr) {
+        console.error("Custom MCP OAuth refresh failed", connectorId, refreshErr?.message);
+      }
+    }
+
     const outHeaders = new Headers();
     for (const [k, v] of upstream.headers) {
       if (!HOP_BY_HOP.has(k.toLowerCase())) outHeaders.set(k, v);
@@ -70,6 +104,9 @@ export async function proxyCustomMcp(request, env, userId, connectorId) {
       headers: outHeaders,
     });
   } catch (e) {
+    if (e?.name === "AbortError") {
+      return Response.json({ error: "Upstream custom MCP request timed out" }, { status: 504 });
+    }
     return Response.json(
       { error: "Upstream custom MCP request failed", message: e?.message || String(e) },
       { status: 502 }

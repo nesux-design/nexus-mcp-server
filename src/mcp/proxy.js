@@ -44,25 +44,28 @@ function oauthRequired(provider, connector) {
   }, { status: 401, headers: { "cache-control": "no-store" } });
 }
 
-function buildUpstreamHeaders(request, connector, env, provider, accessToken) {
+function buildUpstreamHeaders(request, connector, env, provider, accessToken, extraHeaders = null) {
   const headers = filteredHeaders(request);
 
   if (provider === "googleDeveloperKnowledge") {
     const apiKey = env.DEVELOPERKNOWLEDGE_API_KEY;
     if (!apiKey) throw new Error("Google Developer Knowledge API key is not configured");
     headers.set("x-goog-api-key", apiKey);
-    return headers;
-  }
-
-  if (connector.auth === "upstream-oauth" || connector.auth === "oauth2") {
+  } else if (connector.auth === "upstream-oauth" || connector.auth === "oauth2") {
     if (!accessToken) return null;
     headers.set("authorization", `Bearer ${accessToken}`);
+  }
+
+  if (extraHeaders) {
+    for (const [k, v] of Object.entries(extraHeaders)) {
+      if (v != null && v !== "") headers.set(k, String(v));
+    }
   }
 
   return headers;
 }
 
-async function fetchUpstreamMcp(request, env, provider, body, method = request.method, contentType = null, authenticatedUserId = null) {
+async function fetchUpstreamMcp(request, env, provider, body, method = request.method, contentType = null, authenticatedUserId = null, extraHeaders = null) {
   const connector = CONNECTORS[provider];
   if (connector?.oauthClientPolicy === "approved-only") {
     return { response: Response.json({ error: "provider_client_approval_required", provider, message: "This MCP provider only accepts approved OAuth clients. Nexus cannot complete generic OAuth/DCR until the provider approves the Nexus client." }, { status: 501, headers: { "cache-control": "no-store" } }), userId: null };
@@ -81,7 +84,7 @@ async function fetchUpstreamMcp(request, env, provider, body, method = request.m
   const needsOauth = connector.auth === "oauth2" || connector.auth === "upstream-oauth";
   let accessToken = needsOauth ? await getOAuthAccessToken(env, provider, userId) : null;
 
-  const headers = buildUpstreamHeaders(request, connector, env, provider, accessToken);
+  const headers = buildUpstreamHeaders(request, connector, env, provider, accessToken, extraHeaders);
   if (!headers) return { response: oauthRequired(provider, connector), userId };
 
   if (contentType) headers.set("content-type", contentType);
@@ -106,7 +109,7 @@ async function fetchUpstreamMcp(request, env, provider, body, method = request.m
     if (needsOauth && response.status === 401) {
       const renewed = await getOAuthAccessToken(env, provider, userId, { forceRefresh: true });
       if (renewed && renewed !== accessToken) {
-        const hdrs2 = buildUpstreamHeaders(request, connector, env, provider, renewed);
+        const hdrs2 = buildUpstreamHeaders(request, connector, env, provider, renewed, extraHeaders);
         if (hdrs2) {
           if (contentType) hdrs2.set("content-type", contentType);
           response = await doFetch(hdrs2);
@@ -127,7 +130,7 @@ async function fetchUpstreamMcp(request, env, provider, body, method = request.m
     if (error?.name === "AbortError") {
       return { response: Response.json({ error: "Upstream MCP request timed out" }, { status: 504 }), userId };
     }
-    return { response: Response.json({ error: "Upstream MCP request failed" }, { status: 502 }), userId };
+    return { response: Response.json({ error: "Upstream MCP request failed", detail: String(error?.message || "network_error").slice(0, 200) }, { status: 502 }), userId };
   }
 }
 
@@ -138,14 +141,16 @@ export async function proxyRemoteMcp(request, env, provider, authenticatedUserId
   return response;
 }
 
+const MCP_PROTOCOL_VERSION = "2025-03-26";
+
 function jsonRpcHeaders() {
-  return { "content-type": "application/json", "accept": "application/json, text/event-stream" };
+  return { "content-type": "application/json", "accept": "application/json, text/event-stream", "cache-control": "no-store" };
 }
 
-async function parseMcpResponse(response) {
+export async function parseMcpResponse(response, expectedId = null) {
   const text = await response.text();
   if (!text) return null;
-  const contentType = response.headers.get("content-type") || "";
+  const contentType = (response.headers.get("content-type") || "").toLowerCase();
   if (contentType.includes("application/json")) {
     try { return JSON.parse(text); } catch { return { raw: text }; }
   }
@@ -156,14 +161,76 @@ async function parseMcpResponse(response) {
     if (!value || value === "[DONE]") continue;
     try { messages.push(JSON.parse(value)); } catch { }
   }
-  if (messages.length) return messages[messages.length - 1];
+  if (messages.length) {
+    if (expectedId != null) {
+      const exact = messages.find((m) => m && String(m.id) === String(expectedId) && (m.result !== undefined || m.error !== undefined));
+      if (exact) return exact;
+    }
+    const rpcMsg = [...messages].reverse().find((m) => m && (m.result !== undefined || m.error !== undefined));
+    return rpcMsg || messages[messages.length - 1];
+  }
   try { return JSON.parse(text); } catch { return { raw: text }; }
 }
 
+function needsMcpSessionInit(response, payload) {
+  if (response.status === 400 || response.status === 404 || response.status === 406) return true;
+  const errMsg = String(payload?.error?.message || payload?.error || payload?.raw || "");
+  return /not initialized|session|mcp-session-id|initialize/i.test(errMsg);
+}
+
+async function runMcpWithSessionHandshake(request, env, provider, rpcObj) {
+  const rpcHeaders = { accept: "application/json, text/event-stream", "mcp-protocol-version": MCP_PROTOCOL_VERSION };
+  let first = await fetchUpstreamMcp(request, env, provider, JSON.stringify(rpcObj), "POST", "application/json", null, rpcHeaders);
+  let payload = await parseMcpResponse(first.response, rpcObj.id);
+  if ((first.response.ok && !payload?.error) || first.response.status === 401 || first.response.status === 501 || !needsMcpSessionInit(first.response, payload)) {
+    return { response: first.response, payload };
+  }
+
+  // Streamable HTTP MCP handshake: initialize → notifications/initialized → retry RPC
+  const initRpc = {
+    jsonrpc: "2.0",
+    id: crypto.randomUUID(),
+    method: "initialize",
+    params: {
+      protocolVersion: MCP_PROTOCOL_VERSION,
+      capabilities: {},
+      clientInfo: { name: "nexus-mcp-server", version: "0.10.9" }
+    }
+  };
+  const initRes = await fetchUpstreamMcp(request, env, provider, JSON.stringify(initRpc), "POST", "application/json", null, rpcHeaders);
+  if (!initRes.response.ok) {
+    return { response: first.response, payload };
+  }
+  const sessionId = initRes.response.headers.get("mcp-session-id") || null;
+  const initPayload = await parseMcpResponse(initRes.response, initRpc.id);
+  if (initPayload?.error) {
+    return { response: initRes.response, payload: initPayload };
+  }
+  const sessionHeaders = {
+    accept: "application/json, text/event-stream",
+    "mcp-protocol-version": initPayload?.result?.protocolVersion || MCP_PROTOCOL_VERSION
+  };
+  if (sessionId) sessionHeaders["mcp-session-id"] = sessionId;
+
+  await fetchUpstreamMcp(
+    request,
+    env,
+    provider,
+    JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+    "POST",
+    "application/json",
+    null,
+    sessionHeaders
+  ).catch(() => null);
+
+  const retryRes = await fetchUpstreamMcp(request, env, provider, JSON.stringify(rpcObj), "POST", "application/json", null, sessionHeaders);
+  const retryPayload = await parseMcpResponse(retryRes.response, rpcObj.id);
+  return { response: retryRes.response, payload: retryPayload };
+}
+
 export async function mcpToolsList(request, env, provider) {
-  const rpc = JSON.stringify({ jsonrpc: "2.0", id: crypto.randomUUID(), method: "tools/list", params: {} });
-  const { response } = await fetchUpstreamMcp(request, env, provider, rpc, "POST", "application/json");
-  const payload = await parseMcpResponse(response);
+  const rpcObj = { jsonrpc: "2.0", id: crypto.randomUUID(), method: "tools/list", params: {} };
+  const { response, payload } = await runMcpWithSessionHandshake(request, env, provider, rpcObj);
   if (!response.ok) return Response.json(payload || { error: "MCP tools/list failed" }, { status: response.status });
   return Response.json(payload, { status: 200, headers: jsonRpcHeaders() });
 }
@@ -173,14 +240,13 @@ export async function mcpToolCall(request, env, provider) {
   try { body = await request.json(); } catch { return Response.json({ error: "Invalid JSON" }, { status: 400 }); }
   const name = typeof body?.name === "string" ? body.name.trim() : "";
   if (!name || name.length > 512) return Response.json({ error: "Tool name is required" }, { status: 400 });
-  const rpc = JSON.stringify({
+  const rpcObj = {
     jsonrpc: "2.0",
     id: body.id || crypto.randomUUID(),
     method: "tools/call",
     params: { name, arguments: body.arguments && typeof body.arguments === "object" ? body.arguments : {} }
-  });
-  const { response } = await fetchUpstreamMcp(request, env, provider, rpc, "POST", "application/json");
-  const payload = await parseMcpResponse(response);
+  };
+  const { response, payload } = await runMcpWithSessionHandshake(request, env, provider, rpcObj);
   if (!response.ok) return Response.json(payload || { error: "MCP tools/call failed" }, { status: response.status });
   return Response.json(payload, { status: 200, headers: { "cache-control": "no-store" } });
 }

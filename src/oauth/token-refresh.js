@@ -21,12 +21,20 @@ export async function refreshProviderTokens(env, provider, record) {
   if (!tokenEndpoint) {
     const connector = CONNECTORS[provider];
     if (connector?.mcpUrl) {
-      try {
-        const discovery = await discoverUpstreamOAuth(connector.mcpUrl);
-        tokenEndpoint = discovery.tokenEndpoint;
-        resource = resource || discovery.resource;
-      } catch (e) {
-        console.error("discoverUpstreamOAuth for refresh", provider, e && e.message);
+      const candidates = [
+        connector.resourceMetadataUrl,
+        new URL("/.well-known/oauth-protected-resource", connector.mcpUrl).toString(),
+        connector.mcpUrl,
+      ].filter(Boolean);
+      for (const metadataUrl of [...new Set(candidates)]) {
+        try {
+          const discovery = await discoverUpstreamOAuth(metadataUrl, connector.mcpUrl);
+          tokenEndpoint = discovery.tokenEndpoint;
+          resource = resource || discovery.resource;
+          if (tokenEndpoint) break;
+        } catch (e) {
+          console.error("discoverUpstreamOAuth for refresh", provider, metadataUrl, e && e.message);
+        }
       }
     }
   }
