@@ -125,7 +125,13 @@ export const CONNECTORS = {
     tokenEndpointAuthMethod: "client_secret_post",
     note: "Official Figma MCP. Create Figma OAuth app for MCP; secrets FIGMA_CLIENT_ID + FIGMA_CLIENT_SECRET. Redirect: .../oauth/figma/callback."
   },
-  canva: { name: "Canva MCP", auth: "upstream-oauth", mcp: true, mcpUrl: "https://mcp.canva.com/mcp" },
+  canva: {
+    name: "Canva MCP",
+    auth: "provider-approved-oauth",
+    mcp: true,
+    mcpUrl: "https://mcp.canva.com/mcp",
+    note: "Canva MCP returns 400 Invalid redirect URI for generic DCR callbacks at /authorize. Use nexus-a1 direct Canva Connect OAuth (/oauth/canva) with your Canva app credentials."
+  },
   monday: {
     name: "monday.com MCP",
     auth: "provider-approved-oauth",
