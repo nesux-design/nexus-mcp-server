@@ -3,7 +3,14 @@
 // Local-only = oauth2|bridge|api-key with local:true (no vendor remote MCP exists)
 
 export const CONNECTORS = {
-  cloudflare: { name: "Cloudflare API MCP", auth: "upstream-oauth", mcp: true, mcpUrl: "https://mcp.cloudflare.com/mcp" },
+  cloudflare: {
+    name: "Cloudflare API MCP",
+    auth: "upstream-oauth",
+    mcp: true,
+    mcpUrl: "https://mcp.cloudflare.com/mcp",
+    // CRITICAL: resource metadata is NOT at mcpUrl (401). Official path is /mcp suffix.
+    resourceMetadataUrl: "https://mcp.cloudflare.com/.well-known/oauth-protected-resource/mcp"
+  },
   vercel: {
     name: "Vercel API MCP",
     auth: "provider-approved-oauth",
