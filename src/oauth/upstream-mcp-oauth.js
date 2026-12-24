@@ -15,14 +15,27 @@ async function createPkceChallenge(verifier) {
   return base64Url(new Uint8Array(digest));
 }
 
-function authorizationServerMetadataUrl(authorizationServer) {
+function authorizationServerMetadataCandidates(authorizationServer) {
   const url = new URL(authorizationServer);
   const path = url.pathname.replace(/\/+$/, "");
-  return `${url.origin}/.well-known/oauth-authorization-server${path}`;
+  const cands = [];
+  if (path && path !== "/") {
+    cands.push(`${url.origin}/.well-known/oauth-authorization-server${path}`);
+    cands.push(`${url.origin}/.well-known/openid-configuration${path}`);
+    cands.push(`${url.origin}${path}/.well-known/openid-configuration`);
+  }
+  cands.push(`${url.origin}/.well-known/oauth-authorization-server`);
+  cands.push(`${url.origin}/.well-known/openid-configuration`);
+  return [...new Set(cands)];
 }
 
 async function jsonFetch(url, options = {}) {
-  const response = await fetch(url, options);
+  const headers = {
+    "user-agent": "NEXUS-MCP-Gateway/1.0",
+    accept: "application/json",
+    ...(options.headers || {}),
+  };
+  const response = await fetch(url, { ...options, headers });
   const text = await response.text();
   let body = null;
   try {
@@ -48,8 +61,94 @@ function normalizeResource(url) {
   }
 }
 
+function extractResourceMetadataUrlFromWwwAuth(wwwAuthHeader) {
+  if (!wwwAuthHeader) return null;
+  const m = String(wwwAuthHeader).match(/resource_metadata\s*=\s*"([^"]+)"/i)
+    || String(wwwAuthHeader).match(/resource_metadata\s*=\s*([^\s,]+)/i);
+  if (!m?.[1]) return null;
+  try {
+    const u = new URL(m[1].trim());
+    return u.protocol === "https:" ? u.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+function protectedResourceCandidates(entryUrl, expectedResource) {
+  const cands = [];
+  if (entryUrl && /\.well-known\/oauth-protected-resource/i.test(entryUrl)) {
+    cands.push(entryUrl);
+  }
+  for (const base of [entryUrl, expectedResource].filter(Boolean)) {
+    try {
+      const u = new URL(base);
+      const p = u.pathname.replace(/\/+$/, "");
+      if (p && p !== "/") {
+        cands.push(`${u.origin}/.well-known/oauth-protected-resource${p}`);
+      }
+      cands.push(`${u.origin}/.well-known/oauth-protected-resource`);
+    } catch {}
+  }
+  if (entryUrl && !cands.includes(entryUrl)) cands.push(entryUrl);
+  return [...new Set(cands)];
+}
+
+async function fetchFirstValidMetadata(urls, validator) {
+  let lastErr = null;
+  for (const u of urls) {
+    try {
+      const data = await jsonFetch(u);
+      if (validator(data)) return data;
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  if (lastErr) throw lastErr;
+  throw new Error("No valid OAuth metadata found");
+}
+
 async function discoverUpstreamOAuth(resourceMetadataUrl, expectedResource) {
-  const protectedResource = await jsonFetch(resourceMetadataUrl);
+  // RFC 9728 step 1: probe explicit metadata URL or well-known paths (never assume bare mcpUrl returns 200 JSON)
+  let candidates = protectedResourceCandidates(resourceMetadataUrl, expectedResource);
+  let protectedResource = null;
+
+  // Try direct known metadata URL first if explicitly given
+  if (resourceMetadataUrl && /\.well-known\/oauth-protected-resource/i.test(resourceMetadataUrl)) {
+    protectedResource = await jsonFetch(resourceMetadataUrl).catch(() => null);
+  }
+
+  // RFC 9728 step 2: probe mcpUrl to read WWW-Authenticate: Bearer resource_metadata="..."
+  if (!protectedResource && expectedResource) {
+    try {
+      const probe = await fetch(expectedResource, {
+        method: "GET",
+        headers: {
+          "user-agent": "NEXUS-MCP-Gateway/1.0",
+          accept: "application/json, text/event-stream",
+        },
+      });
+      const wwwUrl = extractResourceMetadataUrlFromWwwAuth(probe.headers.get("www-authenticate"));
+      if (wwwUrl) {
+        candidates = [wwwUrl, ...candidates.filter((c) => c !== wwwUrl)];
+      } else if (probe.ok) {
+        const ct = probe.headers.get("content-type") || "";
+        if (ct.includes("application/json")) {
+          const maybe = await probe.json().catch(() => null);
+          if (maybe?.authorization_servers?.length) protectedResource = maybe;
+        }
+      }
+    } catch {}
+  }
+
+  // RFC 9728 step 3: fetch first valid protected-resource metadata JSON
+  if (!protectedResource) {
+    const wkOnly = candidates.filter((c) => /\.well-known\/oauth-protected-resource/i.test(c));
+    protectedResource = await fetchFirstValidMetadata(
+      wkOnly.length ? wkOnly : candidates,
+      (d) => d && typeof d === "object" && Array.isArray(d.authorization_servers) && d.authorization_servers.length > 0
+    );
+  }
+
   const resource = protectedResource.resource || expectedResource;
   // Accept trailing-slash / path variants (Vercel returns https://mcp.vercel.com/)
   if (expectedResource && resource) {
@@ -63,20 +162,28 @@ async function discoverUpstreamOAuth(resourceMetadataUrl, expectedResource) {
   if (typeof authorizationServer !== "string" || !authorizationServer) {
     throw new Error("OAuth authorization server was not advertised");
   }
-  const metadata = await jsonFetch(authorizationServerMetadataUrl(authorizationServer));
+
+  const metadata = await fetchFirstValidMetadata(
+    authorizationServerMetadataCandidates(authorizationServer),
+    (d) => d && typeof d === "object" && Boolean(d.authorization_endpoint) && Boolean(d.token_endpoint)
+  );
   if (!metadata.authorization_endpoint || !metadata.token_endpoint) {
     throw new Error("OAuth server metadata is missing authorization or token endpoint");
   }
-  if (!metadata.registration_endpoint) {
-    throw new Error("OAuth server does not expose dynamic client registration");
-  }
+
+  // Do NOT throw when registration_endpoint is missing — static client credentials may be configured!
+  const registrationEndpoint = metadata.registration_endpoint || null;
+  const dcrSupported = Boolean(registrationEndpoint);
   return {
     resource,
     authorizationServer,
     authorizationEndpoint: metadata.authorization_endpoint,
     tokenEndpoint: metadata.token_endpoint,
-    registrationEndpoint: metadata.registration_endpoint,
-    scopes: Array.isArray(metadata.scopes_supported) ? metadata.scopes_supported : [],
+    registrationEndpoint,
+    dcrSupported,
+    scopes: Array.isArray(metadata.scopes_supported)
+      ? metadata.scopes_supported
+      : (Array.isArray(protectedResource.scopes_supported) ? protectedResource.scopes_supported : []),
   };
 }
 
@@ -107,6 +214,7 @@ async function buildUpstreamAuthorizationUrl({
   redirectUri,
   state,
   codeChallenge,
+  requestedScopes = [],
   extraParams = {},
 }) {
   const url = new URL(discovery.authorizationEndpoint);
@@ -114,11 +222,14 @@ async function buildUpstreamAuthorizationUrl({
   url.searchParams.set("client_id", clientId);
   url.searchParams.set("redirect_uri", redirectUri);
   url.searchParams.set("state", state);
-  url.searchParams.set("resource", discovery.resource);
+  if (discovery.resource) url.searchParams.set("resource", discovery.resource);
   url.searchParams.set("code_challenge", codeChallenge);
   url.searchParams.set("code_challenge_method", "S256");
-  if (discovery.scopes.length) {
-    url.searchParams.set("scope", discovery.scopes.join(" "));
+  const scopes = Array.isArray(requestedScopes) && requestedScopes.length
+    ? requestedScopes
+    : (Array.isArray(discovery.scopes) ? discovery.scopes : []);
+  if (scopes.length) {
+    url.searchParams.set("scope", scopes.join(" "));
   }
   for (const [key, value] of Object.entries(extraParams)) {
     url.searchParams.set(key, value);
@@ -141,8 +252,8 @@ async function exchangeUpstreamCode({
     client_id: clientId,
     redirect_uri: redirectUri,
     code_verifier: verifier,
-    resource: discovery.resource,
   });
+  if (discovery.resource) params.set("resource", discovery.resource);
   const headers = {
     "content-type": "application/x-www-form-urlencoded",
     accept: "application/json",

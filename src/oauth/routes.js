@@ -296,6 +296,18 @@ export async function handleOAuth(request, env, path) {
       );
     }
 
+    if (connector.local) {
+      return Response.json(
+        {
+          error: "use_nexus_a1_oauth",
+          provider,
+          message: `${connector.name} has no vendor remote MCP endpoint; connect it directly via nexus-a1 OAuth plugins.`,
+          a1OAuthPath: `/oauth/${provider}`,
+        },
+        { status: 409, headers: securityHeaders() }
+      );
+    }
+
     if (connector.auth !== "oauth2" && connector.auth !== "upstream-oauth") {
       return new Response("Provider does not use gateway OAuth", { status: 404, headers: securityHeaders() });
     }
