@@ -1,4 +1,5 @@
-import { publicConnectorList } from "./config/connectors.js";
+import { CONNECTORS, publicConnectorList } from "./config/connectors.js";
+import { loadTokens, deleteTokens } from "./src/oauth/store.js";
 import { mcpToolCall, mcpToolsList } from "./src/mcp/proxy.js";
 import { handleRealMcp } from "./src/mcp/real-server.js";
 import { handleMcpTokenSync } from "./src/mcp/token-sync.js";
@@ -13,7 +14,41 @@ import { proxyCustomMcp } from "./src/mcp/custom-proxy.js";
 import { handleCustomOAuth } from "./src/mcp/custom-oauth.js";
 import { requireInternalUser } from "./src/security/internal-auth.js";
 
-const VERSION = "0.10.8";
+const VERSION = "0.11.0";
+const ERR_PREFIX = "mcp_err:";
+
+async function readLastOAuthError(env, userId, id) {
+  if (!env?.TOKENS_KV || !userId) return null;
+  try {
+    const raw = await env.TOKENS_KV.get(`${ERR_PREFIX}${userId}:${id}`);
+    return raw ? JSON.parse(raw) : null;
+  } catch { return null; }
+}
+
+async function resolveConnectorState(env, userId, item) {
+  const cfg = CONNECTORS[item.id] || {};
+  const secret = env.NEXUS_TOKEN_ENCRYPTION_SECRET || env.NEXUS_INTERNAL_AUTH_SECRET;
+  const hasApiKey = Boolean(cfg.env?.apiKey && env[cfg.env.apiKey]);
+  const hasBridge = Boolean(cfg.auth === "bridge" && cfg.bridgeUrlEnv && env[cfg.bridgeUrlEnv]);
+  const needsOAuthToken = cfg.auth === "upstream-oauth" || cfg.auth === "oauth2";
+  const [tok, lastError] = await Promise.all([
+    (needsOAuthToken && userId && secret) ? loadTokens(env, item.id, userId, secret).catch(() => null) : null,
+    userId ? readLastOAuthError(env, userId, item.id) : null
+  ]);
+  const hasOAuth = Boolean(tok?.access_token);
+  const expired = Boolean(tok?.expires_at && Number(tok.expires_at) <= Date.now() && !tok?.refresh_token);
+  const connected = (hasOAuth && !expired) || hasApiKey || hasBridge;
+  const connectionSource = (hasOAuth && !expired) ? "oauth" : (hasApiKey ? "api_key" : (hasBridge ? "bridge" : null));
+  return {
+    ...item,
+    connected,
+    connectionSource,
+    hasOAuthToken: hasOAuth,
+    hasRefreshToken: Boolean(tok?.refresh_token),
+    expiresAt: tok?.expires_at || null,
+    lastError: lastError || null
+  };
+}
 
 function baseHeaders(requestId) {
   return {
@@ -67,24 +102,68 @@ export default {
             server: "nexus-mcp-server",
             status: "ok",
             version: VERSION,
-            features: ["catalog-mcp", "custom-mcp-connect"]
+            features: ["catalog-mcp", "custom-mcp-connect", "oauth-return-redirect", "live-status"]
           },
           { headers: jsonHeaders(requestId) }
         );
       }
 
       if (pathname === "/connectors" && request.method === "GET") {
+        const baseList = publicConnectorList(env);
+        const userId = await requireInternalUser(request, env).catch(() => null);
+        const connectors = userId
+          ? await Promise.all(baseList.map((item) => resolveConnectorState(env, userId, item)))
+          : baseList;
         return Response.json(
           {
             server: "nexus-mcp-server",
             version: VERSION,
-            connectors: publicConnectorList(),
+            authenticated: Boolean(userId),
+            connectors,
             customMcp: {
               list: "GET /custom-mcp",
               add: "POST /custom-mcp",
+              credentials: "POST /custom-mcp/:id/credentials",
+              disconnect: "POST /custom-mcp/:id/disconnect",
               remove: "DELETE /custom-mcp/:id",
               use: "POST /mcp/custom/:id"
             }
+          },
+          { headers: jsonHeaders(requestId) }
+        );
+      }
+
+      const disconnectMatch = pathname.match(/^\/connectors\/([a-zA-Z0-9_:-]+)\/disconnect$/);
+      if (disconnectMatch && request.method === "POST") {
+        const userId = await requireInternalUser(request, env);
+        if (!userId) {
+          return Response.json({ error: "Unauthorized" }, { status: 401, headers: jsonHeaders(requestId) });
+        }
+        const id = disconnectMatch[1];
+        await deleteTokens(env, id, userId).catch(() => {});
+        if (env?.TOKENS_KV) await env.TOKENS_KV.delete(`${ERR_PREFIX}${userId}:${id}`).catch(() => {});
+        return Response.json({ ok: true, id, disconnected: true }, { headers: jsonHeaders(requestId) });
+      }
+
+      const statusMatch = pathname.match(/^\/connectors\/([a-zA-Z0-9_:-]+)\/status$/);
+      if (statusMatch && request.method === "GET") {
+        const userId = await requireInternalUser(request, env);
+        if (!userId) {
+          return Response.json({ error: "Unauthorized" }, { status: 401, headers: jsonHeaders(requestId) });
+        }
+        const id = statusMatch[1];
+        const base = publicConnectorList(env).find((c) => c.id === id) || { id, auth: "oauth" };
+        const state = await resolveConnectorState(env, userId, base);
+        return Response.json(
+          {
+            ok: true,
+            id,
+            connected: state.connected,
+            connectionSource: state.connectionSource,
+            hasOAuthToken: state.hasOAuthToken,
+            hasRefreshToken: state.hasRefreshToken,
+            expiresAt: state.expiresAt,
+            lastError: state.lastError
           },
           { headers: jsonHeaders(requestId) }
         );

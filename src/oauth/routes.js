@@ -109,6 +109,57 @@ async function consumeState(env, state, provider) {
   }
 }
 
+const DEFAULT_RETURN_TO = "https://nexus-a1.apikeyakhilka.workers.dev/app";
+const ALLOWED_RETURN_ORIGINS = new Set(["https://nexus-a1.apikeyakhilka.workers.dev"]);
+const ERR_PREFIX = "mcp_err:";
+
+export function sanitizeReturnTo(raw) {
+  if (!raw) return DEFAULT_RETURN_TO;
+  try {
+    const u = new URL(String(raw).trim());
+    if (ALLOWED_RETURN_ORIGINS.has(u.origin)) {
+      u.search = "";
+      u.hash = "";
+      return u.toString();
+    }
+  } catch {}
+  return DEFAULT_RETURN_TO;
+}
+
+function prefersJson(request) {
+  const url = new URL(request.url);
+  if (url.searchParams.get("format") === "json") return true;
+  const accept = (request.headers.get("accept") || "").toLowerCase();
+  return accept.includes("application/json") && !accept.includes("text/html");
+}
+
+function buildReturnRedirect(returnTo, params) {
+  const u = new URL(sanitizeReturnTo(returnTo));
+  for (const [k, v] of Object.entries(params || {})) {
+    if (v != null && v !== "") u.searchParams.set(k, String(v).slice(0, 240));
+  }
+  return new Response(null, {
+    status: 302,
+    headers: { ...securityHeaders(), Location: u.toString() },
+  });
+}
+
+async function saveOAuthError(env, userId, provider, code, message) {
+  if (!env?.TOKENS_KV || !userId || !provider) return;
+  try {
+    await env.TOKENS_KV.put(
+      `${ERR_PREFIX}${userId}:${provider}`,
+      JSON.stringify({ code: String(code || "oauth_error"), message: String(message || "Authorization failed").slice(0, 300), at: Date.now() }),
+      { expirationTtl: 600 }
+    );
+  } catch {}
+}
+
+async function clearOAuthError(env, userId, provider) {
+  if (!env?.TOKENS_KV || !userId || !provider) return;
+  try { await env.TOKENS_KV.delete(`${ERR_PREFIX}${userId}:${provider}`); } catch {}
+}
+
 function mcpAuthFromUrl(url) {
   const clientId = url.searchParams.get("mcp_client_id");
   const redirectUri = url.searchParams.get("mcp_redirect_uri");
@@ -142,7 +193,7 @@ async function finishMcpAuthorization(request, env, provider, mcpAuth, userId) {
   return Response.redirect(callback.toString(), 302);
 }
 
-export async function startUpstreamMcpOAuth(request, env, provider, userId, mcpAuth) {
+export async function startUpstreamMcpOAuth(request, env, provider, userId, mcpAuth, returnTo = DEFAULT_RETURN_TO) {
   const connector = CONNECTORS[provider];
   if (!connector?.mcpUrl) throw new Error(`No mcpUrl for ${provider}`);
 
@@ -211,6 +262,7 @@ export async function startUpstreamMcpOAuth(request, env, provider, userId, mcpA
     },
     redirectUri,
     mcpAuth: mcpAuth || null,
+    returnTo: sanitizeReturnTo(returnTo),
   });
   const authUrl = await buildUpstreamAuthorizationUrl({
     discovery,
@@ -226,23 +278,24 @@ export async function startUpstreamMcpOAuth(request, env, provider, userId, mcpA
   });
 }
 
-export async function startProviderOAuth(request, env, provider, userId, mcpAuth) {
+export async function startProviderOAuth(request, env, provider, userId, mcpAuth, returnTo = DEFAULT_RETURN_TO) {
   const connector = CONNECTORS[provider];
   if (!connector) throw new Error(`Unsupported OAuth provider: ${provider}`);
 
   if (connector.auth === "upstream-oauth") {
-    return startUpstreamMcpOAuth(request, env, provider, userId, mcpAuth);
+    return startUpstreamMcpOAuth(request, env, provider, userId, mcpAuth, returnTo);
   }
   if (connector.auth !== "oauth2") throw new Error(`Unsupported OAuth provider: ${provider}`);
   if (!env.OAUTH_CODES) throw new Error("OAuth durable storage is not configured");
 
+  const safeReturnTo = sanitizeReturnTo(returnTo);
   if (connector.pkce) {
     const verifier = createPkceVerifier();
     const challenge = await createPkceChallenge(verifier);
-    const state = await createState(env, provider, userId, { verifier, mcpAuth });
+    const state = await createState(env, provider, userId, { verifier, mcpAuth, returnTo: safeReturnTo });
     return Response.redirect(authorizationUrl(request, env, provider, state, challenge).toString(), 302);
   }
-  const state = await createState(env, provider, userId, { mcpAuth });
+  const state = await createState(env, provider, userId, { mcpAuth, returnTo: safeReturnTo });
   return Response.redirect(authorizationUrl(request, env, provider, state).toString(), 302);
 }
 
@@ -268,6 +321,7 @@ export async function handleOAuth(request, env, path) {
       );
     }
     const mcpAuth = mcpAuthFromUrl(url);
+    const returnTo = sanitizeReturnTo(url.searchParams.get("return_to"));
     const encryptionSecret = env.NEXUS_TOKEN_ENCRYPTION_SECRET || env.NEXUS_INTERNAL_AUTH_SECRET;
 
     if (mcpAuth) {
@@ -313,10 +367,11 @@ export async function handleOAuth(request, env, path) {
     }
 
     try {
-      return await startProviderOAuth(request, env, provider, userId, mcpAuth);
+      return await startProviderOAuth(request, env, provider, userId, mcpAuth, returnTo);
     } catch (err) {
       console.error("OAuth start failed", provider, err?.message || err);
       const code = err?.code || "oauth_start_failed";
+      await saveOAuthError(env, userId, provider, code, err?.message || String(err));
       const status =
         code === "provider_approved_oauth_required" || code === "static_oauth_client_required" ? 409 : 502;
       return Response.json(
@@ -335,22 +390,34 @@ export async function handleOAuth(request, env, path) {
     }
   }
 
+  const state = url.searchParams.get("state");
   const error = url.searchParams.get("error");
   if (error) {
-    return Response.json(
-      { error, description: url.searchParams.get("error_description") },
-      { status: 400, headers: securityHeaders() }
-    );
+    const desc = url.searchParams.get("error_description") || error;
+    const maybeState = state ? await consumeState(env, state, provider).catch(() => null) : null;
+    if (maybeState?.userId) await saveOAuthError(env, maybeState.userId, provider, error, desc);
+    if (prefersJson(request)) {
+      return Response.json(
+        { error, description: desc },
+        { status: 400, headers: securityHeaders() }
+      );
+    }
+    return buildReturnRedirect(maybeState?.returnTo, { mcp_error: provider, reason: desc });
   }
   const code = url.searchParams.get("code");
-  const state = url.searchParams.get("state");
   if (!code || !state) {
-    return new Response("Missing OAuth code or state", { status: 400, headers: securityHeaders() });
+    if (prefersJson(request)) {
+      return new Response("Missing OAuth code or state", { status: 400, headers: securityHeaders() });
+    }
+    return buildReturnRedirect(DEFAULT_RETURN_TO, { mcp_error: provider, reason: "Missing OAuth code or state" });
   }
 
   const stateRecord = await consumeState(env, state, provider);
   if (!stateRecord) {
-    return new Response("Invalid or expired OAuth state", { status: 400, headers: securityHeaders() });
+    if (prefersJson(request)) {
+      return new Response("Invalid or expired OAuth state", { status: 400, headers: securityHeaders() });
+    }
+    return buildReturnRedirect(DEFAULT_RETURN_TO, { mcp_error: provider, reason: "Authorization link expired. Please try again." });
   }
 
   try {
@@ -381,24 +448,32 @@ export async function handleOAuth(request, env, path) {
       resource: (stateRecord.discovery && stateRecord.discovery.resource) || null,
     };
     await saveTokens(env, provider, tokenRecord, stateRecord.userId, encryptionSecret);
+    await clearOAuthError(env, stateRecord.userId, provider);
 
-    return (
-      (await finishMcpAuthorization(request, env, provider, stateRecord.mcpAuth, stateRecord.userId)) ||
-      Response.json(
+    const mcpResp = await finishMcpAuthorization(request, env, provider, stateRecord.mcpAuth, stateRecord.userId);
+    if (mcpResp) return mcpResp;
+
+    if (prefersJson(request)) {
+      return Response.json(
         {
           ok: true,
           provider,
           userId: stateRecord.userId,
-          message: "OAuth authorization completed. You can close this tab and retry MCP tools/list.",
+          message: "OAuth authorization completed. You can return to NEXUS AI.",
         },
         { headers: securityHeaders() }
-      )
-    );
+      );
+    }
+    return buildReturnRedirect(stateRecord.returnTo, { mcp_connected: provider, status: "success" });
   } catch (err) {
-    console.error("TOKEN EXCHANGE ERROR:", err.message);
-    return Response.json(
-      { error: "OAuth token exchange failed", debugMessage: err.message },
-      { status: 502, headers: securityHeaders() }
-    );
+    console.error("TOKEN EXCHANGE ERROR:", provider, err?.message || err);
+    await saveOAuthError(env, stateRecord.userId, provider, "token_exchange_failed", err?.message || "Token exchange failed");
+    if (prefersJson(request)) {
+      return Response.json(
+        { error: "OAuth token exchange failed", debugMessage: err.message },
+        { status: 502, headers: securityHeaders() }
+      );
+    }
+    return buildReturnRedirect(stateRecord.returnTo, { mcp_error: provider, reason: err?.message || "Token exchange failed" });
   }
 }

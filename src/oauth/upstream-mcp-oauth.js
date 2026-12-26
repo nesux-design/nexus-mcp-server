@@ -264,11 +264,24 @@ async function exchangeUpstreamCode({
   } else if (clientSecret && tokenEndpointAuthMethod === "client_secret_post") {
     params.set("client_secret", clientSecret);
   }
-  return jsonFetch(discovery.tokenEndpoint, {
-    method: "POST",
-    headers,
-    body: params,
-  });
+  try {
+    return await jsonFetch(discovery.tokenEndpoint, {
+      method: "POST",
+      headers,
+      body: params,
+    });
+  } catch (err) {
+    const msg = String(err?.message || "");
+    if (discovery.resource && /invalid_target|invalid_resource|unknown.*resource|unsupported.*resource|resource.*not/i.test(msg)) {
+      params.delete("resource");
+      return await jsonFetch(discovery.tokenEndpoint, {
+        method: "POST",
+        headers,
+        body: params,
+      });
+    }
+    throw err;
+  }
 }
 
 async function refreshUpstreamToken({

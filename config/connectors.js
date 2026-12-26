@@ -295,31 +295,109 @@ export const CONNECTORS = {
   wolfram: { name: "Wolfram Alpha MCP", auth: "api-key", mcp: true, local: true, note: "API key local tools" }
 };
 
-export function publicConnectorList() {
+const CONNECTOR_META = {
+  cloudflare: { shortName: "Cloudflare", category: "dev", featured: true, description: "Manage Workers, KV, D1, R2, Pages, DNS & logs" },
+  vercel: { shortName: "Vercel", category: "dev", featured: true, description: "Deployments, projects, domains & runtime logs" },
+  netlify: { shortName: "Netlify", category: "dev", featured: true, description: "Sites, deploys, builds, env vars & forms" },
+  atlassian: { shortName: "Atlassian", category: "productivity", featured: true, description: "Jira issues, Confluence pages & Rovo search" },
+  microsoft: { shortName: "Microsoft", category: "productivity", featured: false, description: "Microsoft 365 release communications & updates" },
+  googleDeveloperKnowledge: { shortName: "Google Dev Docs", category: "dev", featured: false, description: "Search Android, Firebase, Cloud & Web developer docs" },
+  googleDrive: { shortName: "Google Drive", category: "productivity", featured: true, description: "Search, read & organize Drive files and folders" },
+  googleCalendar: { shortName: "Google Calendar", category: "productivity", featured: true, description: "Check schedules, events & book meetings" },
+  gmail: { shortName: "Gmail", category: "communication", featured: true, description: "Read inbox, draft replies & search emails" },
+  github: { shortName: "GitHub", category: "dev", featured: true, description: "Repositories, pull requests, issues, diffs & workflows" },
+  notion: { shortName: "Notion", category: "productivity", featured: true, description: "Search pages, databases, docs & wikis" },
+  linear: { shortName: "Linear", category: "dev", featured: true, description: "Track issues, cycles, projects & roadmaps" },
+  asana: { shortName: "Asana", category: "productivity", featured: true, description: "Tasks, projects, portfolios & team updates" },
+  figma: { shortName: "Figma", category: "design", featured: true, description: "Inspect frames, design tokens, components & specs" },
+  canva: { shortName: "Canva", category: "design", featured: true, description: "Access designs, templates & brand assets" },
+  monday: { shortName: "monday.com", category: "productivity", featured: false, description: "Boards, items, updates & project workflows" },
+  hubspot: { shortName: "HubSpot", category: "crm", featured: true, description: "Contacts, deals, tickets & CRM pipelines" },
+  intercom: { shortName: "Intercom", category: "crm", featured: false, description: "Customer conversations, tickets & help center" },
+  stripe: { shortName: "Stripe", category: "crm", featured: true, description: "Customers, invoices, payments & subscriptions" },
+  slack: { shortName: "Slack", category: "communication", featured: true, description: "Channels, threads, messages & workspace search" },
+  dropbox: { shortName: "Dropbox", category: "productivity", featured: false, description: "Browse, search & summarize cloud files" },
+  zapier: { shortName: "Zapier", category: "automation", featured: true, description: "Trigger 7,000+ app automations & Zaps" },
+  airtable: { shortName: "Airtable", category: "productivity", featured: true, description: "Query bases, tables, records & schemas" },
+  supabase: { shortName: "Supabase", category: "dev", featured: true, description: "SQL queries, tables, auth, storage & edge logs" },
+  sentry: { shortName: "Sentry", category: "dev", featured: true, description: "Errors, stack traces, issues & release health" },
+  youcom: { shortName: "You.com", category: "search", featured: true, description: "Live AI web search, citations & news research" },
+  tinyfish: { shortName: "TinyFish", category: "search", featured: true, description: "Web extraction, search & autonomous browser agent" },
+  tinyfishApi: { shortName: "TinyFish API", category: "search", featured: false, description: "Direct API-key web fetch & search (no OAuth)" },
+  twitter: { shortName: "X (Twitter)", category: "communication", featured: false, description: "Posts, bookmarks, profiles & timeline search" },
+  zoom: { shortName: "Zoom", category: "communication", featured: false, description: "Meetings, recordings, transcripts & docs" },
+  salesforce: { shortName: "Salesforce", category: "crm", featured: false, description: "CRM objects, leads, accounts & reports" },
+  telegram: { shortName: "Telegram", category: "communication", featured: false, description: "Connected Telegram bridge & bot messaging" },
+  discord: { shortName: "Discord", category: "communication", featured: false, description: "Direct plugin — manage via OAuth Plugins tab" },
+  reddit: { shortName: "Reddit", category: "search", featured: false, description: "Direct plugin — manage via OAuth Plugins tab" },
+  mailchimp: { shortName: "Mailchimp", category: "crm", featured: false, description: "Direct plugin — email campaigns & audiences" },
+  spotify: { shortName: "Spotify", category: "other", featured: false, description: "Direct plugin — manage via OAuth Plugins tab" },
+  twitch: { shortName: "Twitch", category: "other", featured: false, description: "Direct plugin — manage via OAuth Plugins tab" },
+  wolfram: { shortName: "Wolfram Alpha", category: "search", featured: false, description: "Exact math, science & symbolic computation" }
+};
+
+export function connectorConfigured(id, value, env) {
+  if (!env) return false;
+  if (value.auth === "bridge") {
+    return Boolean(value.bridgeUrlEnv && env[value.bridgeUrlEnv]);
+  }
+  if (value.auth === "api-key") {
+    return Boolean(value.env?.apiKey && env[value.env.apiKey]);
+  }
+  if (value.auth === "oauth2") {
+    return Boolean(value.env?.clientId && env[value.env.clientId] && (!value.env?.clientSecret || env[value.env.clientSecret]));
+  }
+  if (value.auth === "upstream-oauth") {
+    if (value.env?.apiKey && env[value.env.apiKey]) return true;
+    return true;
+  }
+  return false;
+}
+
+export function publicConnectorList(env = null) {
   return Object.entries(CONNECTORS)
     .filter(([, value]) => value.mcp === true)
     .map(([id, value]) => {
+      const meta = CONNECTOR_META[id] || {};
       const secrets = [];
       if (value.env?.clientId) secrets.push(value.env.clientId);
       if (value.env?.clientSecret) secrets.push(value.env.clientSecret);
       if (value.env?.apiKey) secrets.push(value.env.apiKey);
       if (value.bridgeUrlEnv) secrets.push(value.bridgeUrlEnv);
       if (value.bridgeSecretEnv) secrets.push(value.bridgeSecretEnv);
+      const hasApiKey = Boolean(value.env?.apiKey && env && env[value.env.apiKey]);
+      const configured = env ? connectorConfigured(id, value, env) : null;
+      const providerApprovedOnly = value.auth === "provider-approved-oauth";
+      const usePlugin = Boolean(value.local && value.auth === "oauth2");
+      const authReady = !providerApprovedOnly && !usePlugin && (
+        value.auth === "upstream-oauth" ||
+        (value.auth === "oauth2" && (configured === null || configured === true)) ||
+        (value.auth === "api-key" && (configured === null || configured === true)) ||
+        (value.auth === "bridge" && configured === true)
+      );
       return {
         id,
         name: value.name,
+        shortName: meta.shortName || value.name.replace(/\s*(API\s*)?MCP$/i, "").trim(),
+        category: meta.category || "other",
+        featured: Boolean(meta.featured),
+        description: meta.description || value.note || "Connect to use in chat",
         auth: value.auth,
         local: Boolean(value.local),
+        usePlugin,
         remoteMcp: Boolean(value.mcpUrl),
         mcpUrl: value.mcpUrl || null,
         callback: value.callback || (value.mcpUrl ? `/oauth/${id}/callback` : null),
         requiredSecrets: secrets,
         note: value.note || null,
+        hasServerApiKey: hasApiKey,
+        configured,
+        authReady,
         oauthReady:
           value.auth === "upstream-oauth" ||
           value.auth === "oauth2" ||
           value.auth === "api-key",
-        providerApprovedOnly: value.auth === "provider-approved-oauth"
+        providerApprovedOnly
       };
     });
 }

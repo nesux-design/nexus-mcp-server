@@ -56,10 +56,38 @@ export async function discoverCustomMcp(endpoint) {
       }
     }
     const protectedResource = metadata.protectedResource || null;
-    const authorizationServer = metadata.authorizationServer || null;
+    let authorizationServer = metadata.authorizationServer || null;
+    // RFC 9728: if protected-resource metadata advertises an external authorization server origin, discover it!
+    if (!authorizationServer && Array.isArray(protectedResource?.authorization_servers) && protectedResource.authorization_servers[0]) {
+      try {
+        const asUrl = new URL(String(protectedResource.authorization_servers[0]));
+        if (asUrl.protocol === "https:") {
+          const asPath = asUrl.pathname.replace(/\/+$/, "");
+          const asCands = [];
+          if (asPath && asPath !== "/") {
+            asCands.push(`${asUrl.origin}/.well-known/oauth-authorization-server${asPath}`);
+            asCands.push(`${asUrl.origin}/.well-known/openid-configuration${asPath}`);
+            asCands.push(`${asUrl.origin}${asPath}/.well-known/openid-configuration`);
+          }
+          asCands.push(`${asUrl.origin}/.well-known/oauth-authorization-server`);
+          asCands.push(`${asUrl.origin}/.well-known/openid-configuration`);
+          for (const cand of [...new Set(asCands)]) {
+            try {
+              const res = await getJson(cand, controller.signal);
+              if (res.status >= 200 && res.status < 300 && res.body?.authorization_endpoint && res.body?.token_endpoint) {
+                authorizationServer = res.body;
+                break;
+              }
+            } catch {}
+          }
+        }
+      } catch {}
+    }
     const scopes = Array.isArray(authorizationServer?.scopes_supported)
       ? authorizationServer.scopes_supported.filter((value) => typeof value === "string").slice(0, 100)
-      : [];
+      : (Array.isArray(protectedResource?.scopes_supported)
+          ? protectedResource.scopes_supported.filter((value) => typeof value === "string").slice(0, 100)
+          : []);
     const authMode = protectedResource || authorizationServer ? "oauth" : "unknown";
     return {
       ok: true,

@@ -1,4 +1,5 @@
 import { discoverCustomMcp, discoveryStatus } from "./custom-discovery.js";
+import { loadTokens, deleteTokens } from "../oauth/store.js";
 
 /**
  * User-defined custom remote MCP connectors (Claude / Grok style).
@@ -8,6 +9,7 @@ import { discoverCustomMcp, discoveryStatus } from "./custom-discovery.js";
 
 const LIST_PREFIX = "custom-mcp-list:";
 const CRED_PREFIX = "custom-mcp-cred:";
+const ERR_PREFIX = "mcp_err:";
 const MAX_PER_USER = 25;
 
 async function saveCustomCreds(env, userId, connectorId, creds) {
@@ -25,6 +27,14 @@ export async function loadCustomCreds(env, userId, connectorId) {
 export async function deleteCustomCreds(env, userId, connectorId) {
   if (!env?.TOKENS_KV) return;
   await env.TOKENS_KV.delete(`${CRED_PREFIX}${userId}:${connectorId}`);
+}
+
+async function readLastError(env, userId, keyId) {
+  if (!env?.TOKENS_KV) return null;
+  try {
+    const raw = await env.TOKENS_KV.get(`${ERR_PREFIX}${userId}:${keyId}`);
+    return raw ? JSON.parse(raw) : null;
+  } catch { return null; }
 }
 
 function json(data, status = 200) {
@@ -70,8 +80,12 @@ export function connectorLogo(url, explicitLogo) {
   }
 }
 
-function publicConnector(c) {
+function publicConnector(c, status = null) {
   const identity = connectorLogo(c.url, c.logoUrl);
+  const oauthReady = Boolean(c.authMode === "oauth" && c.authorizationEndpoint && c.tokenEndpoint && c.registrationEndpoint);
+  const hasOAuthToken = Boolean(status?.hasOAuthToken);
+  const hasCredentials = Boolean(c.hasCredentials);
+  const connectionSource = hasOAuthToken ? "oauth" : (hasCredentials ? "api_key" : (c.authMode === "none" ? "open" : null));
   return {
     id: c.id,
     name: c.name,
@@ -86,7 +100,11 @@ function publicConnector(c) {
     registrationEndpoint: c.registrationEndpoint || null,
     scopes: Array.isArray(c.scopes) ? c.scopes : [],
     createdAt: c.createdAt,
-    hasCredentials: Boolean(c.hasCredentials),
+    hasCredentials,
+    oauthReady,
+    connected: Boolean(hasOAuthToken || hasCredentials),
+    connectionSource,
+    lastError: status?.lastError || null,
     oauthStartPath: c.authMode === "oauth" ? `/oauth/custom/${c.id}/start` : null,
     mcpPath: `/mcp/custom/${c.id}`,
   };
@@ -133,31 +151,44 @@ export async function getCustomConnector(env, userId, id) {
   return list.find((c) => c.id === id) || null;
 }
 
-function parseAuthBody(authIn) {
+export function parseAuthBody(authIn) {
   if (!authIn || typeof authIn !== "object") return null;
-  const t = String(authIn.type || (authIn.apiKey ? "api_key" : authIn.bearer || authIn.token ? "bearer" : "header")).toLowerCase();
-  if (t === "api_key" || t === "apikey") {
+  const rawType = String(authIn.type || (authIn.headerName && authIn.headerName.toLowerCase() !== "authorization" ? "header" : (authIn.apiKey ? "api_key" : authIn.bearer || authIn.token ? "bearer" : "header"))).toLowerCase();
+  if (rawType === "none") return null;
+  if (rawType === "api_key" || rawType === "apikey") {
     const key = String(authIn.apiKey || authIn.value || authIn.key || "").trim();
     if (!key) return null;
+    const headerName = String(authIn.headerName || "Authorization").trim().slice(0, 64) || "Authorization";
+    const isAuthHeader = headerName.toLowerCase() === "authorization";
     return {
       type: "api_key",
-      headerName: String(authIn.headerName || "Authorization").slice(0, 64),
-      value: key.startsWith("Bearer ") ? key : `Bearer ${key}`,
+      headerName,
+      // Only prepend Bearer for Authorization header — never corrupt X-API-Key or custom headers!
+      value: isAuthHeader ? (key.startsWith("Bearer ") ? key : `Bearer ${key}`) : key,
       rawKey: key,
     };
   }
-  if (t === "bearer") {
+  if (rawType === "bearer") {
     const token = String(authIn.bearer || authIn.token || authIn.value || "").trim();
     if (!token) return null;
     return { type: "bearer", value: token.startsWith("Bearer ") ? token : `Bearer ${token}` };
   }
-  if (t === "header") {
+  if (rawType === "header") {
     const hn = String(authIn.headerName || authIn.name || "").trim().slice(0, 64);
-    const hv = String(authIn.value || authIn.apiKey || "").trim();
+    const hv = String(authIn.value || authIn.apiKey || authIn.key || "").trim();
     if (!hn || !hv) return null;
     return { type: "header", headerName: hn, value: hv };
   }
   return null;
+}
+
+async function enrichStatus(env, userId, connector) {
+  const secret = env?.NEXUS_TOKEN_ENCRYPTION_SECRET || env?.NEXUS_INTERNAL_AUTH_SECRET;
+  const [tok, lastError] = await Promise.all([
+    secret ? loadTokens(env, `custom:${connector.id}`, userId, secret).catch(() => null) : null,
+    readLastError(env, userId, `custom:${connector.id}`)
+  ]);
+  return { hasOAuthToken: Boolean(tok?.access_token), lastError };
 }
 
 export async function handleCustomConnectorApi(request, env, userId) {
@@ -166,13 +197,16 @@ export async function handleCustomConnectorApi(request, env, userId) {
 
   if (request.method === "GET" && parts.length === 1) {
     const list = await readList(env, userId);
-    return json({ connectors: list.map(publicConnector) });
+    const enriched = await Promise.all(
+      list.map(async (c) => publicConnector(c, await enrichStatus(env, userId, c)))
+    );
+    return json({ connectors: enriched });
   }
 
   if (request.method === "GET" && parts.length === 2) {
     const connector = await getCustomConnector(env, userId, parts[1]);
     if (!connector) return json({ error: "Not found" }, 404);
-    return json({ connector: publicConnector(connector) });
+    return json({ connector: publicConnector(connector, await enrichStatus(env, userId, connector)) });
   }
 
   if (request.method === "POST" && parts.length === 1) {
@@ -197,15 +231,16 @@ export async function handleCustomConnectorApi(request, env, userId) {
     if (existing) {
       if (creds) {
         existing.hasCredentials = true;
-        if (existing.authMode !== "oauth") existing.authMode = "api_key";
+        if (existing.authMode !== "oauth") existing.authMode = creds.type;
         await saveCustomCreds(env, userId, existing.id, creds);
         await writeList(env, userId, list);
       }
-      return json({ connector: publicConnector(existing), existing: true });
+      return json({ connector: publicConnector(existing, await enrichStatus(env, userId, existing)), existing: true });
     }
 
     const id = `${slugify(name)}-${crypto.randomUUID().slice(0, 8)}`;
     const identity = connectorLogo(checked.url, body?.logoUrl);
+    const requestedNone = body?.auth?.type === "none";
     const entry = {
       id,
       name,
@@ -213,7 +248,7 @@ export async function handleCustomConnectorApi(request, env, userId) {
       logoUrl: identity.logoUrl,
       logoSource: identity.logoSource,
       initial: connectorInitial(name),
-      authMode: discovery.authMode,
+      authMode: creds ? creds.type : (requestedNone ? "none" : discovery.authMode),
       discoveryStatus: discoveryStatus(discovery),
       authorizationEndpoint: discovery.authorizationEndpoint,
       tokenEndpoint: discovery.tokenEndpoint,
@@ -224,20 +259,19 @@ export async function handleCustomConnectorApi(request, env, userId) {
     };
     if (creds) {
       entry.hasCredentials = true;
-      if (entry.authMode !== "oauth") entry.authMode = "api_key";
       await saveCustomCreds(env, userId, id, creds);
     }
     list.push(entry);
     await writeList(env, userId, list);
 
     return json({
-      connector: publicConnector(entry),
+      connector: publicConnector(entry, await enrichStatus(env, userId, entry)),
       message:
         entry.authMode === "oauth"
-          ? "Custom MCP added. Open oauthStartPath with NEXUS auth for 302 Location (provider consent), then use mcpPath."
+          ? "Custom MCP added. Click Connect OAuth to authorize, then Test Tools."
           : entry.hasCredentials
-            ? "Custom MCP added with API credentials. Call mcpPath with NEXUS auth."
-            : "Custom MCP added. If upstream needs OAuth, open oauthStartPath; if it needs an API key, POST /custom-mcp/:id/credentials.",
+            ? "Custom MCP added with API credentials. Click Test Tools to verify."
+            : "Custom MCP added. Click Test Tools (or add Bearer/API Key credentials if required).",
     });
   }
 
@@ -260,12 +294,21 @@ export async function handleCustomConnectorApi(request, env, userId) {
       list[idx].hasCredentials = true;
       await writeList(env, userId, list);
     }
-    return json({ ok: true, connectorId: parts[1], hasCredentials: true, message: "Credentials saved. Call mcpPath to use this MCP." });
+    return json({ ok: true, connectorId: parts[1], hasCredentials: true, message: "Credentials saved. Click Test Tools to verify." });
+  }
+
+  // POST /custom-mcp/:id/disconnect
+  if (request.method === "POST" && parts.length === 3 && parts[2] === "disconnect") {
+    await deleteTokens(env, `custom:${parts[1]}`, userId).catch(() => {});
+    if (env?.TOKENS_KV) await env.TOKENS_KV.delete(`${ERR_PREFIX}${userId}:custom:${parts[1]}`).catch(() => {});
+    return json({ ok: true, connectorId: parts[1], disconnected: true });
   }
 
   if (request.method === "DELETE" && parts.length === 2) {
     const list = await readList(env, userId);
     await deleteCustomCreds(env, userId, parts[1]);
+    await deleteTokens(env, `custom:${parts[1]}`, userId).catch(() => {});
+    if (env?.TOKENS_KV) await env.TOKENS_KV.delete(`${ERR_PREFIX}${userId}:custom:${parts[1]}`).catch(() => {});
     const next = list.filter((c) => c.id !== parts[1]);
     await writeList(env, userId, next);
     return json({ ok: true, deleted: parts[1] });
