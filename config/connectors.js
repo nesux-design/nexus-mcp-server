@@ -197,6 +197,14 @@ export const CONNECTORS = {
     env: { apiKey: "YOU_API_KEY" },
     note: "Official You.com remote MCP (api.you.com/mcp). Set YOU_API_KEY secret in nexus-mcp-server for Bearer auth, or leave unset to use upstream OAuth."
   },
+  tinyfish: {
+    name: "TinyFish MCP",
+    auth: "upstream-oauth",
+    mcp: true,
+    mcpUrl: "https://agent.tinyfish.ai/mcp",
+    resourceMetadataUrl: "https://agent.tinyfish.ai/.well-known/oauth-protected-resource/mcp",
+    note: "Official TinyFish MCP (OAuth 2.1 via clerk.tinyfish.ai). REST TinySearch & TinyFetch use TINYFISH_API_KEY (X-API-Key) on nexus-a1."
+  },
 
   twitter: {
     name: "X (Twitter) MCP",
