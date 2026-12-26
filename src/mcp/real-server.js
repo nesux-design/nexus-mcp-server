@@ -2,6 +2,7 @@ import { CONNECTORS } from "../../config/connectors.js";
 import { proxyRemoteMcp } from "./proxy.js";
 import { proxyBridgeMcp } from "./bridge-proxy.js";
 import { handleLocalMcp } from "./local-mcp.js";
+import { handleTinyFishApiMcp } from "./tinyfish-api-mcp.js";
 import { authenticateMcpRequest } from "./oauth-resource-auth.js";
 import { requireInternalUser } from "../security/internal-auth.js";
 
@@ -35,6 +36,13 @@ export async function handleRealMcp(request, env, provider) {
   const originRejection = await validateOrigin(request);
   if (originRejection) return originRejection;
 
+  // Dedicated API-key TinyFish MCP (no OAuth required)
+  if (provider === "tinyfishApi") {
+    const auth = await resolveUser(request, env, provider);
+    if (auth.response) return auth.response;
+    return await handleTinyFishApiMcp(request, env);
+  }
+
   // Bridge (Telegram Render) — still require NEXUS user for gateway entry
   if (connector.auth === "bridge") {
     const auth = await resolveUser(request, env, provider);
@@ -49,10 +57,19 @@ export async function handleRealMcp(request, env, provider) {
     return await handleLocalMcp(request, env, provider, auth.userId);
   }
 
-  // Official remote MCP URL
+  // Official remote MCP URL (TinyFish OAuth 2.1 primary + TINYFISH_API_KEY REST fallback on 401)
   if (connector.mcpUrl) {
     const auth = await resolveUser(request, env, provider);
     if (auth.response) return auth.response;
+    if (provider === "tinyfish" && env?.TINYFISH_API_KEY && !["GET", "HEAD"].includes(request.method)) {
+      const rawBody = await request.text();
+      const replayReq = new Request(request.url, { method: request.method, headers: request.headers, body: rawBody });
+      const res = await proxyRemoteMcp(replayReq, env, provider, auth.userId);
+      if (res.status === 401) {
+        return await handleTinyFishApiMcp(request, env, rawBody, "tinyfish-api-key");
+      }
+      return res;
+    }
     return await proxyRemoteMcp(request, env, provider, auth.userId);
   }
 

@@ -203,7 +203,16 @@ export const CONNECTORS = {
     mcp: true,
     mcpUrl: "https://agent.tinyfish.ai/mcp",
     resourceMetadataUrl: "https://agent.tinyfish.ai/.well-known/oauth-protected-resource/mcp",
-    note: "Official TinyFish MCP (OAuth 2.1 via clerk.tinyfish.ai). REST TinySearch & TinyFetch use TINYFISH_API_KEY (X-API-Key) on nexus-a1."
+    env: { apiKey: "TINYFISH_API_KEY" },
+    note: "Official TinyFish MCP (OAuth 2.1 via clerk.tinyfish.ai). Automatically falls back to TinyFish REST API (tinyfish_search, tinyfish_fetch, tinyfish_agent_run) when TINYFISH_API_KEY is set and OAuth returns 401."
+  },
+  tinyfishApi: {
+    name: "TinyFish API MCP",
+    auth: "api-key",
+    mcp: true,
+    local: true,
+    env: { apiKey: "TINYFISH_API_KEY" },
+    note: "Direct API-key TinyFish MCP (no OAuth). Uses TINYFISH_API_KEY (X-API-Key) against api.search.tinyfish.ai, api.fetch.tinyfish.ai, and agent.tinyfish.ai/v1/automation/run."
   },
 
   twitter: {
