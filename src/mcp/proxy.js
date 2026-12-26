@@ -51,6 +51,8 @@ function buildUpstreamHeaders(request, connector, env, provider, accessToken, ex
     const apiKey = env.DEVELOPERKNOWLEDGE_API_KEY;
     if (!apiKey) throw new Error("Google Developer Knowledge API key is not configured");
     headers.set("x-goog-api-key", apiKey);
+  } else if (provider === "youcom" && env.YOU_API_KEY) {
+    headers.set("authorization", `Bearer ${env.YOU_API_KEY}`);
   } else if (connector.auth === "upstream-oauth" || connector.auth === "oauth2") {
     if (!accessToken) return null;
     headers.set("authorization", `Bearer ${accessToken}`);
@@ -81,7 +83,8 @@ async function fetchUpstreamMcp(request, env, provider, body, method = request.m
 
   const target = projectScopedUrl(connector, env, request.url);
 
-  const needsOauth = connector.auth === "oauth2" || connector.auth === "upstream-oauth";
+  const hasProviderApiKey = provider === "youcom" && Boolean(env.YOU_API_KEY);
+  const needsOauth = !hasProviderApiKey && (connector.auth === "oauth2" || connector.auth === "upstream-oauth");
   let accessToken = needsOauth ? await getOAuthAccessToken(env, provider, userId) : null;
 
   const headers = buildUpstreamHeaders(request, connector, env, provider, accessToken, extraHeaders);

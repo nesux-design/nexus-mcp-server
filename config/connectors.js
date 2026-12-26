@@ -188,6 +188,15 @@ export const CONNECTORS = {
     readOnlySupported: true
   },
   sentry: { name: "Sentry MCP", auth: "upstream-oauth", mcp: true, mcpUrl: "https://mcp.sentry.dev/mcp" },
+  youcom: {
+    name: "You.com MCP",
+    auth: "upstream-oauth",
+    mcp: true,
+    mcpUrl: "https://api.you.com/mcp",
+    resourceMetadataUrl: "https://api.you.com/.well-known/oauth-protected-resource/mcp",
+    env: { apiKey: "YOU_API_KEY" },
+    note: "Official You.com remote MCP (api.you.com/mcp). Set YOU_API_KEY secret in nexus-mcp-server for Bearer auth, or leave unset to use upstream OAuth."
+  },
 
   twitter: {
     name: "X (Twitter) MCP",
