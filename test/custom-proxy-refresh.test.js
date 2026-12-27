@@ -66,3 +66,55 @@ test("custom MCP proxy refreshes an expired OAuth token once and reuses the rota
     globalThis.fetch = originalFetch;
   }
 });
+
+test("custom MCP proxy blocks upstream redirects without sending auth to the redirect target", async () => {
+  const env = Object.assign(memoryKv(), { TOKENS_KV: memoryKv(), NEXUS_TOKEN_ENCRYPTION_SECRET: SECRET });
+  await env.TOKENS_KV.put("custom-mcp-list:alice", JSON.stringify([{
+    id: "redirector", name: "Redirector", url: "https://mcp.example.test/mcp", authMode: "none"
+  }]));
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  let redirectMode = null;
+  globalThis.fetch = async (_url, init) => {
+    calls++;
+    redirectMode = init.redirect;
+    return new Response(null, { status: 302, headers: { location: "https://127.0.0.1/private" } });
+  };
+  try {
+    const response = await proxyCustomMcp(new Request("https://nexus.example.test/mcp/custom/redirector", { method: "POST", body: "{}" }), env, "alice", "redirector");
+    assert.equal(response.status, 502);
+    assert.match((await response.json()).error, /redirect blocked/i);
+    assert.equal(redirectMode, "manual");
+    assert.equal(calls, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("custom MCP proxy strips NEXUS handoff credentials before forwarding to providers", async (t) => {
+  const env = Object.assign(memoryKv(), { TOKENS_KV: memoryKv(), NEXUS_TOKEN_ENCRYPTION_SECRET: SECRET });
+  await env.TOKENS_KV.put("custom-mcp-list:alice", JSON.stringify([{
+    id: "headers", name: "Headers", url: "https://mcp.example.test/mcp", authMode: "none"
+  }]));
+  let seenHeaders = null;
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    seenHeaders = new Headers(init.headers);
+    return Response.json({ jsonrpc: "2.0", result: { ok: true } });
+  });
+  const response = await proxyCustomMcp(new Request("https://nexus.example.test/mcp/custom/headers", {
+    method: "POST",
+    headers: {
+      "x-nexus-user-id": "alice",
+      "x-nexus-user-exp": "9999999999",
+      "x-nexus-signature": "internal-signature",
+      "x-nexus-mcp-access-token": "internal-access",
+      "x-nexus-mcp-refresh-token": "internal-refresh",
+      "content-type": "application/json"
+    },
+    body: "{}"
+  }), env, "alice", "headers");
+  assert.equal(response.status, 200);
+  for (const name of ["x-nexus-user-id", "x-nexus-user-exp", "x-nexus-signature", "x-nexus-mcp-access-token", "x-nexus-mcp-refresh-token"]) {
+    assert.equal(seenHeaders.has(name), false, `${name} must not reach the custom provider`);
+  }
+});

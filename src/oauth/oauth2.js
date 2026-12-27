@@ -82,7 +82,9 @@ async function tokenRequest(oauth, body, auth) {
   const response = await fetch(oauth.token, {
     method: "POST",
     headers,
-    body
+    body,
+    redirect: "error",
+    signal: AbortSignal.timeout(15000)
   });
   const text = await response.text();
   if (!response.ok) throw new Error(`OAuth token request failed (${response.status}): ${text.slice(0, 500)}`);

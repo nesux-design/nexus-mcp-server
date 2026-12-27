@@ -19,7 +19,10 @@ function filteredHeaders(request) {
   for (const name of HOP_BY_HOP) headers.delete(name);
   for (const name of [
     "x-nexus-user-id",
+    "x-nexus-user-exp",
     "x-nexus-signature",
+    "x-nexus-mcp-access-token",
+    "x-nexus-mcp-refresh-token",
     "cookie",
   ]) {
     headers.delete(name);
@@ -31,7 +34,7 @@ async function fetchWithTimeout(url, init, timeoutMs = 30_000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, { ...init, signal: controller.signal });
+    return await fetch(url, { ...init, signal: controller.signal, redirect: "manual" });
   } finally {
     clearTimeout(timer);
   }
@@ -71,6 +74,9 @@ export async function proxyCustomMcp(request, env, userId, connectorId) {
 
   try {
     let upstream = await fetchWithTimeout(connector.url, { method, headers, body });
+    if (upstream.status >= 300 && upstream.status < 400) {
+      return Response.json({ error: "Upstream custom MCP redirect blocked" }, { status: 502, headers: { "cache-control": "no-store" } });
+    }
 
     // Silent OAuth refresh + single retry on 401 for custom OAuth MCP connectors
     if (upstream.status === 401 && storedToken?.refresh_token && (storedToken.token_endpoint || connector.tokenEndpoint)) {
@@ -80,6 +86,9 @@ export async function proxyCustomMcp(request, env, userId, connectorId) {
           const refreshed = await loadTokens(env, `custom:${connectorId}`, userId, secret).catch(() => storedToken);
           headers.set("authorization", `${refreshed?.token_type || "Bearer"} ${accessToken}`);
           upstream = await fetchWithTimeout(connector.url, { method, headers, body });
+          if (upstream.status >= 300 && upstream.status < 400) {
+            return Response.json({ error: "Upstream custom MCP redirect blocked" }, { status: 502, headers: { "cache-control": "no-store" } });
+          }
         }
       } catch (refreshErr) {
         console.error("Custom MCP OAuth refresh failed", connectorId, refreshErr?.message);

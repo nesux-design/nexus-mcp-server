@@ -3,6 +3,7 @@ import { loadTokens, saveTokens } from "../oauth/store.js";
 import { requireInternalUser } from "../security/internal-auth.js";
 
 import { sanitizeReturnTo } from "../oauth/routes.js";
+import { validatePublicHttpsUrl } from "./url-validation.js";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -66,22 +67,26 @@ async function clearErr(env, userId, connectorId) {
 }
 async function register(connector, redirectUri) {
   if (!connector.registrationEndpoint) return null;
-  const response = await fetch(connector.registrationEndpoint, { method: "POST", headers: { "content-type": "application/json", accept: "application/json" }, body: JSON.stringify({ client_name: "Nexus AI", redirect_uris: [redirectUri], grant_types: ["authorization_code", "refresh_token"], response_types: ["code"], token_endpoint_auth_method: "none" } ) });
+  const endpoint = validatePublicHttpsUrl(connector.registrationEndpoint);
+  if (!endpoint.ok) throw new Error("Client registration endpoint is not a public HTTPS URL");
+  const response = await fetch(endpoint.url, { method: "POST", redirect: "manual", headers: { "content-type": "application/json", accept: "application/json" }, body: JSON.stringify({ client_name: "Nexus AI", redirect_uris: [redirectUri], grant_types: ["authorization_code", "refresh_token"], response_types: ["code"], token_endpoint_auth_method: "none" } ) });
   if (!response.ok) throw new Error(`Client registration failed (${response.status})`);
   const body = await response.json();
   if (!body.client_id) throw new Error("Client registration returned no client_id");
   return { clientId: body.client_id, clientSecret: body.client_secret || null, authMethod: body.token_endpoint_auth_method || "none" };
 }
 async function exchange(connector, client, code, verifier, redirectUri) {
+  const endpoint = validatePublicHttpsUrl(connector.tokenEndpoint);
+  if (!endpoint.ok) throw new Error("Token endpoint is not a public HTTPS URL");
   const params = new URLSearchParams({ grant_type: "authorization_code", code, client_id: client.clientId, redirect_uri: redirectUri, code_verifier: verifier, resource: connector.url });
   const reqInit = { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, body: params };
   if (client.authMethod === "client_secret_basic") reqInit.headers.authorization = `Basic ${btoa(`${client.clientId}:${client.clientSecret || ""}`)}`;
   else if (client.clientSecret) params.set("client_secret", client.clientSecret);
-  let response = await fetch(connector.tokenEndpoint, reqInit);
+  let response = await fetch(endpoint.url, { ...reqInit, redirect: "manual" });
   let body = await response.json().catch(() => ({}));
   if ((!response.ok || !body.access_token) && /invalid_target|invalid_resource|resource/i.test(`${body.error || ""} ${body.error_description || ""}`)) {
     params.delete("resource");
-    response = await fetch(connector.tokenEndpoint, { ...reqInit, body: params });
+    response = await fetch(endpoint.url, { ...reqInit, body: params, redirect: "manual" });
     body = await response.json().catch(() => ({}));
   }
   if (!response.ok || !body.access_token) throw new Error(body.error_description || body.error || `Token exchange failed (${response.status})`);
@@ -97,7 +102,9 @@ export async function handleCustomOAuth(request, env, path) {
   const connector = internalUser ? await getCustomConnector(env, internalUser, connectorId) : null;
   if (mode === "start") {
     if (!internalUser || !connector) return json({ error: "Unauthorized or connector not found" }, 401);
-    if (connector.authMode !== "oauth" || !connector.authorizationEndpoint || !connector.tokenEndpoint) return json({ error: "This connector has no complete OAuth discovery metadata" }, 422);
+    const authEndpoint = validatePublicHttpsUrl(connector.authorizationEndpoint);
+    const tokenEndpoint = validatePublicHttpsUrl(connector.tokenEndpoint);
+    if (connector.authMode !== "oauth" || !authEndpoint.ok || !tokenEndpoint.ok) return json({ error: "This connector has no safe, complete OAuth discovery metadata" }, 422);
     const verifier = b64(crypto.getRandomValues(new Uint8Array(32)));
     const challenge = b64(new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(verifier))));
     const redirectUri = new URL(`/oauth/custom/${connectorId}/callback`, request.url).toString();
@@ -105,7 +112,7 @@ export async function handleCustomOAuth(request, env, path) {
     if (!client) return json({ error: "Upstream does not support dynamic client registration" }, 422);
     const returnTo = sanitizeReturnTo(url.searchParams.get("return_to"));
     const state = await makeState(env, { connectorId, userId: internalUser, verifier, client, redirectUri, returnTo });
-    const target = new URL(connector.authorizationEndpoint);
+    const target = new URL(authEndpoint.url);
     target.searchParams.set("response_type", "code");
     target.searchParams.set("client_id", client.clientId);
     target.searchParams.set("redirect_uri", redirectUri);

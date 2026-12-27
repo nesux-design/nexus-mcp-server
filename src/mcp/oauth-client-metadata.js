@@ -1,14 +1,14 @@
+import { validatePublicHttpsUrl } from "./url-validation.js";
+
 const MAX_METADATA_BYTES = 32768;
 const FETCH_TIMEOUT_MS = 5000;
 
 function parseHttpsUrl(value) {
-  try {
-    const url = new URL(value);
-    if (url.protocol !== "https:" || url.hash || !url.pathname) return null;
-    return url;
-  } catch {
-    return null;
-  }
+  const checked = validatePublicHttpsUrl(value);
+  if (!checked.ok) return null;
+  const url = new URL(checked.url);
+  if (url.hash || !url.pathname) return null;
+  return url;
 }
 
 async function readJson(response) {

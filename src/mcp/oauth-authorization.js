@@ -2,6 +2,7 @@ import { CONNECTORS } from "../../config/connectors.js";
 import { createAuthorizationCode } from "./oauth-code-store.js";
 import { loadTokens } from "../oauth/store.js";
 import { startProviderOAuth } from "../oauth/routes.js";
+import { validatePublicHttpsUrl } from "./url-validation.js";
 
 const encoder = new TextEncoder();
 const HANDOFF_TTL_SECONDS = 300;
@@ -13,7 +14,20 @@ async function resolveTrustedNexusUser(request, env) { const userId = request.he
 function validResource(request, resource) { if (!resource) return false; try { const expectedOrigin = new URL(request.url).origin; const parsed = new URL(resource); if (parsed.origin !== expectedOrigin) return false; const match = parsed.pathname.match(/^\/mcp\/([a-zA-Z0-9_-]+)$/); return Boolean(match && CONNECTORS[match[1]]?.mcp); } catch { return false; } }
 function connectorForResource(resource) { return new URL(resource).pathname.match(/^\/mcp\/([a-zA-Z0-9_-]+)$/)?.[1] || null; }
 function validateScope(scope, provider) { const requested = String(scope || "mcp").split(/\s+/).filter(Boolean); const allowed = new Set(["mcp", ...(CONNECTORS[provider]?.scopes || [])]); return requested.length > 0 && requested.every((value) => allowed.has(value)) ? requested : null; }
-async function loadClientMetadata(clientId) { let url; try { url = new URL(clientId); } catch { return null; } if (url.protocol !== "https:") return null; const response = await fetch(url.toString(), { headers: { accept: "application/json" } }); if (!response.ok) return null; const metadata = await response.json(); if (!metadata || metadata.client_id !== clientId || !Array.isArray(metadata.redirect_uris)) return null; return metadata; }
+async function loadClientMetadata(clientId) {
+  const checked = validatePublicHttpsUrl(clientId);
+  if (!checked.ok) return null;
+  const response = await fetch(checked.url, { headers: { accept: "application/json" }, redirect: "error", signal: AbortSignal.timeout(5000) });
+  if (!response.ok) return null;
+  const length = Number(response.headers.get("content-length") || 0);
+  if (length > 32768) return null;
+  const text = await response.text();
+  if (new TextEncoder().encode(text).byteLength > 32768) return null;
+  let metadata;
+  try { metadata = JSON.parse(text); } catch { return null; }
+  if (!metadata || metadata.client_id !== clientId || !Array.isArray(metadata.redirect_uris)) return null;
+  return metadata;
+}
 function redirectAllowed(metadata, redirectUri) { return Boolean(redirectUri && metadata?.redirect_uris?.some((candidate) => candidate === redirectUri)); }
 function localClient(clientId, env, redirectUri) { const configured = env.MCP_TRUSTED_CLIENT_ID; const configuredRedirect = env.MCP_TRUSTED_CLIENT_REDIRECT_URI; if (!configured || clientId !== configured || !configuredRedirect || redirectUri !== configuredRedirect) return null; return { client_id: configured, redirect_uris: [configuredRedirect] }; }
 

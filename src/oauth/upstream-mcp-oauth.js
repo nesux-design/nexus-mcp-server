@@ -1,3 +1,5 @@
+import { validatePublicHttpsUrl } from "../mcp/url-validation.js";
+
 const encoder = new TextEncoder();
 
 function base64Url(bytes) {
@@ -30,12 +32,14 @@ function authorizationServerMetadataCandidates(authorizationServer) {
 }
 
 async function jsonFetch(url, options = {}) {
+  const checked = validatePublicHttpsUrl(url);
+  if (!checked.ok) throw new Error("Upstream OAuth endpoint must use public HTTPS");
   const headers = {
     "user-agent": "NEXUS-MCP-Gateway/1.0",
     accept: "application/json",
     ...(options.headers || {}),
   };
-  const response = await fetch(url, { ...options, headers });
+  const response = await fetch(checked.url, { ...options, headers, redirect: "error", signal: options.signal || AbortSignal.timeout(10000) });
   const text = await response.text();
   let body = null;
   try {
@@ -67,8 +71,8 @@ function extractResourceMetadataUrlFromWwwAuth(wwwAuthHeader) {
     || String(wwwAuthHeader).match(/resource_metadata\s*=\s*([^\s,]+)/i);
   if (!m?.[1]) return null;
   try {
-    const u = new URL(m[1].trim());
-    return u.protocol === "https:" ? u.toString() : null;
+    const checked = validatePublicHttpsUrl(m[1].trim());
+    return checked.ok ? checked.url : null;
   } catch {
     return null;
   }
@@ -122,6 +126,8 @@ async function discoverUpstreamOAuth(resourceMetadataUrl, expectedResource) {
     try {
       const probe = await fetch(expectedResource, {
         method: "GET",
+        redirect: "error",
+        signal: AbortSignal.timeout(10000),
         headers: {
           "user-agent": "NEXUS-MCP-Gateway/1.0",
           accept: "application/json, text/event-stream",
@@ -162,6 +168,9 @@ async function discoverUpstreamOAuth(resourceMetadataUrl, expectedResource) {
   if (typeof authorizationServer !== "string" || !authorizationServer) {
     throw new Error("OAuth authorization server was not advertised");
   }
+  if (!validatePublicHttpsUrl(authorizationServer).ok) {
+    throw new Error("OAuth authorization server must use public HTTPS");
+  }
 
   const metadata = await fetchFirstValidMetadata(
     authorizationServerMetadataCandidates(authorizationServer),
@@ -170,9 +179,15 @@ async function discoverUpstreamOAuth(resourceMetadataUrl, expectedResource) {
   if (!metadata.authorization_endpoint || !metadata.token_endpoint) {
     throw new Error("OAuth server metadata is missing authorization or token endpoint");
   }
+  if (!validatePublicHttpsUrl(metadata.authorization_endpoint).ok || !validatePublicHttpsUrl(metadata.token_endpoint).ok) {
+    throw new Error("OAuth authorization and token endpoints must use public HTTPS");
+  }
 
   // Do NOT throw when registration_endpoint is missing — static client credentials may be configured!
   const registrationEndpoint = metadata.registration_endpoint || null;
+  if (registrationEndpoint && !validatePublicHttpsUrl(registrationEndpoint).ok) {
+    throw new Error("OAuth registration endpoint must use public HTTPS");
+  }
   const dcrSupported = Boolean(registrationEndpoint);
   return {
     resource,

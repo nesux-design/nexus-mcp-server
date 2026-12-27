@@ -1,12 +1,10 @@
+import { validatePublicHttpsUrl } from "./url-validation.js";
+
 const DISCOVERY_TIMEOUT_MS = 10_000;
 
 function safeUrl(raw) {
-  try {
-    const url = new URL(raw);
-    return url.protocol === "https:" ? url : null;
-  } catch {
-    return null;
-  }
+  const checked = validatePublicHttpsUrl(raw);
+  return checked.ok ? new URL(checked.url) : null;
 }
 
 async function getJson(url, signal) {
@@ -60,8 +58,9 @@ export async function discoverCustomMcp(endpoint) {
     // RFC 9728: if protected-resource metadata advertises an external authorization server origin, discover it!
     if (!authorizationServer && Array.isArray(protectedResource?.authorization_servers) && protectedResource.authorization_servers[0]) {
       try {
-        const asUrl = new URL(String(protectedResource.authorization_servers[0]));
-        if (asUrl.protocol === "https:") {
+        const checkedAs = validatePublicHttpsUrl(String(protectedResource.authorization_servers[0]));
+        if (checkedAs.ok) {
+          const asUrl = new URL(checkedAs.url);
           const asPath = asUrl.pathname.replace(/\/+$/, "");
           const asCands = [];
           if (asPath && asPath !== "/") {
@@ -83,21 +82,25 @@ export async function discoverCustomMcp(endpoint) {
         }
       } catch {}
     }
+    const authorizationEndpoint = authorizationServer?.authorization_endpoint ? validatePublicHttpsUrl(authorizationServer.authorization_endpoint) : null;
+    const tokenEndpoint = authorizationServer?.token_endpoint ? validatePublicHttpsUrl(authorizationServer.token_endpoint) : null;
+    const registrationEndpoint = authorizationServer?.registration_endpoint ? validatePublicHttpsUrl(authorizationServer.registration_endpoint) : null;
+    const safeAuthorizationServer = authorizationEndpoint?.ok && tokenEndpoint?.ok;
     const scopes = Array.isArray(authorizationServer?.scopes_supported)
       ? authorizationServer.scopes_supported.filter((value) => typeof value === "string").slice(0, 100)
       : (Array.isArray(protectedResource?.scopes_supported)
           ? protectedResource.scopes_supported.filter((value) => typeof value === "string").slice(0, 100)
           : []);
-    const authMode = protectedResource || authorizationServer ? "oauth" : "unknown";
+    const authMode = safeAuthorizationServer ? "oauth" : "unknown";
     return {
       ok: true,
       endpoint: url.toString().replace(/\/$/, ""),
       authMode,
       protectedResource,
       authorizationServer,
-      authorizationEndpoint: authorizationServer?.authorization_endpoint || null,
-      tokenEndpoint: authorizationServer?.token_endpoint || null,
-      registrationEndpoint: authorizationServer?.registration_endpoint || null,
+      authorizationEndpoint: safeAuthorizationServer ? authorizationEndpoint.url : null,
+      tokenEndpoint: safeAuthorizationServer ? tokenEndpoint.url : null,
+      registrationEndpoint: registrationEndpoint?.ok ? registrationEndpoint.url : null,
       scopes
     };
   } catch (error) {

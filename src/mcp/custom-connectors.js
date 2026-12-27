@@ -1,10 +1,12 @@
 import { discoverCustomMcp, discoveryStatus } from "./custom-discovery.js";
-import { loadTokens, deleteTokens } from "../oauth/store.js";
+import { loadTokens, saveTokens, deleteTokens } from "../oauth/store.js";
+import { validatePublicHttpsUrl } from "./url-validation.js";
 
 /**
  * User-defined custom remote MCP connectors (Claude / Grok style).
  * Store: TOKENS_KV key custom-mcp-list:{userId}
- * Creds: TOKENS_KV key custom-mcp-cred:{userId}:{connectorId}
+ * Custom API credentials are encrypted in TOKENS_KV through the shared OAuth store.
+ * Legacy plaintext records are migrated on first successful read.
  */
 
 const LIST_PREFIX = "custom-mcp-list:";
@@ -13,20 +15,39 @@ const ERR_PREFIX = "mcp_err:";
 const MAX_PER_USER = 25;
 
 async function saveCustomCreds(env, userId, connectorId, creds) {
-  if (!env?.TOKENS_KV || !creds) return;
-  await env.TOKENS_KV.put(`${CRED_PREFIX}${userId}:${connectorId}`, JSON.stringify({ ...creds, updatedAt: Date.now() }));
+  if (!env?.TOKENS_KV || !creds) throw new Error("Custom credential storage is unavailable");
+  const secret = env.NEXUS_TOKEN_ENCRYPTION_SECRET || env.NEXUS_INTERNAL_AUTH_SECRET;
+  if (!secret) throw new Error("Custom credential encryption is not configured");
+  await saveTokens(env.TOKENS_KV, `custom-creds:${connectorId}`, { credential: { ...creds, updatedAt: Date.now() } }, userId, secret);
+  await env.TOKENS_KV.delete(`${CRED_PREFIX}${userId}:${connectorId}`).catch(() => {});
 }
 
 export async function loadCustomCreds(env, userId, connectorId) {
   if (!env?.TOKENS_KV) return null;
-  const raw = await env.TOKENS_KV.get(`${CRED_PREFIX}${userId}:${connectorId}`);
+  const secret = env.NEXUS_TOKEN_ENCRYPTION_SECRET || env.NEXUS_INTERNAL_AUTH_SECRET;
+  if (!secret) return null;
+  const stored = await loadTokens(env.TOKENS_KV, `custom-creds:${connectorId}`, userId, secret).catch(() => null);
+  if (stored?.credential && typeof stored.credential === "object") return stored.credential;
+
+  // Migrate credentials written by older releases in plaintext. Do not use the
+  // legacy value unless the encrypted replacement has been persisted first.
+  const raw = await env.TOKENS_KV.get(`${CRED_PREFIX}${userId}:${connectorId}`).catch(() => null);
   if (!raw) return null;
-  try { return JSON.parse(raw); } catch { return null; }
+  try {
+    const legacy = parseAuthBody(JSON.parse(raw));
+    if (!legacy) return null;
+    await saveCustomCreds(env, userId, connectorId, legacy);
+    return legacy;
+  } catch (error) {
+    console.error("Custom MCP credential migration failed", connectorId, error?.message || error);
+    return null;
+  }
 }
 
 export async function deleteCustomCreds(env, userId, connectorId) {
   if (!env?.TOKENS_KV) return;
-  await env.TOKENS_KV.delete(`${CRED_PREFIX}${userId}:${connectorId}`);
+  await deleteTokens(env.TOKENS_KV, `custom-creds:${connectorId}`, userId).catch(() => {});
+  await env.TOKENS_KV.delete(`${CRED_PREFIX}${userId}:${connectorId}`).catch(() => {});
 }
 
 async function readLastError(env, userId, keyId) {
@@ -111,22 +132,9 @@ function publicConnector(c, status = null) {
 }
 
 export function validateMcpUrl(raw) {
-  let u;
-  try {
-    u = new URL(String(raw || "").trim());
-  } catch {
-    return { ok: false, error: "Invalid URL" };
-  }
-  if (u.protocol !== "https:") return { ok: false, error: "Only HTTPS MCP URLs are allowed" };
-  const host = u.hostname.toLowerCase();
-  if (host === "localhost" || host.endsWith(".local") || host === "127.0.0.1" || host === "::1") {
-    return { ok: false, error: "Localhost MCP endpoints are blocked" };
-  }
-  if (/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(host)) {
-    return { ok: false, error: "Private network MCP endpoints are blocked" };
-  }
-  if (u.username || u.password) return { ok: false, error: "URL must not contain credentials" };
-  return { ok: true, url: u.toString().replace(/\/$/, "") };
+  const checked = validatePublicHttpsUrl(raw);
+  if (!checked.ok) return { ...checked, error: checked.error.replace("endpoints", "MCP endpoints") };
+  return { ok: true, url: checked.url.replace(/\/$/, "") };
 }
 
 async function readList(env, userId) {
@@ -157,8 +165,9 @@ export function parseAuthBody(authIn) {
   if (rawType === "none") return null;
   if (rawType === "api_key" || rawType === "apikey") {
     const key = String(authIn.apiKey || authIn.value || authIn.key || "").trim();
-    if (!key) return null;
+    if (!key || /[\r\n\0]/.test(key)) return null;
     const headerName = String(authIn.headerName || "Authorization").trim().slice(0, 64) || "Authorization";
+    if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(headerName)) return null;
     const isAuthHeader = headerName.toLowerCase() === "authorization";
     return {
       type: "api_key",
@@ -170,13 +179,13 @@ export function parseAuthBody(authIn) {
   }
   if (rawType === "bearer") {
     const token = String(authIn.bearer || authIn.token || authIn.value || "").trim();
-    if (!token) return null;
+    if (!token || /[\r\n\0]/.test(token)) return null;
     return { type: "bearer", value: token.startsWith("Bearer ") ? token : `Bearer ${token}` };
   }
   if (rawType === "header") {
     const hn = String(authIn.headerName || authIn.name || "").trim().slice(0, 64);
     const hv = String(authIn.value || authIn.apiKey || authIn.key || "").trim();
-    if (!hn || !hv) return null;
+    if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(hn) || !hv || /[\r\n\0]/.test(hv)) return null;
     return { type: "header", headerName: hn, value: hv };
   }
   return null;
@@ -232,7 +241,8 @@ export async function handleCustomConnectorApi(request, env, userId) {
       if (creds) {
         existing.hasCredentials = true;
         if (existing.authMode !== "oauth") existing.authMode = creds.type;
-        await saveCustomCreds(env, userId, existing.id, creds);
+        try { await saveCustomCreds(env, userId, existing.id, creds); }
+        catch (error) { return json({ error: error?.message || "Could not securely save MCP credentials" }, 503); }
         await writeList(env, userId, list);
       }
       return json({ connector: publicConnector(existing, await enrichStatus(env, userId, existing)), existing: true });
@@ -258,8 +268,9 @@ export async function handleCustomConnectorApi(request, env, userId) {
       hasCredentials: false,
     };
     if (creds) {
+      try { await saveCustomCreds(env, userId, id, creds); }
+      catch (error) { return json({ error: error?.message || "Could not securely save MCP credentials" }, 503); }
       entry.hasCredentials = true;
-      await saveCustomCreds(env, userId, id, creds);
     }
     list.push(entry);
     await writeList(env, userId, list);
@@ -287,7 +298,8 @@ export async function handleCustomConnectorApi(request, env, userId) {
     }
     const creds = parseAuthBody(body?.auth && typeof body.auth === "object" ? body.auth : body);
     if (!creds) return json({ error: "Provide auth.apiKey, auth.bearer, or auth.headerName+value" }, 400);
-    await saveCustomCreds(env, userId, parts[1], creds);
+    try { await saveCustomCreds(env, userId, parts[1], creds); }
+    catch (error) { return json({ error: error?.message || "Could not securely save MCP credentials" }, 503); }
     const list = await readList(env, userId);
     const idx = list.findIndex((c) => c.id === parts[1]);
     if (idx >= 0) {
@@ -299,8 +311,14 @@ export async function handleCustomConnectorApi(request, env, userId) {
 
   // POST /custom-mcp/:id/disconnect
   if (request.method === "POST" && parts.length === 3 && parts[2] === "disconnect") {
+    const list = await readList(env, userId);
+    const idx = list.findIndex((c) => c.id === parts[1]);
+    if (idx < 0) return json({ error: "Not found" }, 404);
+    await deleteCustomCreds(env, userId, parts[1]);
     await deleteTokens(env, `custom:${parts[1]}`, userId).catch(() => {});
     if (env?.TOKENS_KV) await env.TOKENS_KV.delete(`${ERR_PREFIX}${userId}:custom:${parts[1]}`).catch(() => {});
+    list[idx].hasCredentials = false;
+    await writeList(env, userId, list);
     return json({ ok: true, connectorId: parts[1], disconnected: true });
   }
 

@@ -18,7 +18,7 @@ function projectScopedUrl(connector, env, requestUrl) {
 function filteredHeaders(request) {
   const headers = new Headers(request.headers);
   for (const name of HOP_BY_HOP) headers.delete(name);
-  for (const name of ["authorization", "cookie", "x-nexus-user-id", "x-nexus-signature", "x-nexus-mcp-access-token", "x-nexus-mcp-refresh-token"]) {
+  for (const name of ["authorization", "cookie", "x-nexus-user-id", "x-nexus-user-exp", "x-nexus-signature", "x-nexus-mcp-access-token", "x-nexus-mcp-refresh-token"]) {
     headers.delete(name);
   }
   return headers;
@@ -100,7 +100,8 @@ async function fetchUpstreamMcp(request, env, provider, body, method = request.m
         method,
         headers: hdrs,
         body: ["GET", "HEAD"].includes(method) ? undefined : body,
-        signal: controller.signal
+        signal: controller.signal,
+        redirect: "manual"
       });
     } finally {
       clearTimeout(timeout);
@@ -109,6 +110,9 @@ async function fetchUpstreamMcp(request, env, provider, body, method = request.m
 
   try {
     let response = await doFetch(headers);
+    if (response.status >= 300 && response.status < 400) {
+      return { response: Response.json({ error: "Upstream MCP redirect blocked" }, { status: 502, headers: { "cache-control": "no-store" } }), userId };
+    }
     if (needsOauth && response.status === 401) {
       const renewed = await getOAuthAccessToken(env, provider, userId, { forceRefresh: true });
       if (renewed && renewed !== accessToken) {
@@ -116,6 +120,9 @@ async function fetchUpstreamMcp(request, env, provider, body, method = request.m
         if (hdrs2) {
           if (contentType) hdrs2.set("content-type", contentType);
           response = await doFetch(hdrs2);
+          if (response.status >= 300 && response.status < 400) {
+            return { response: Response.json({ error: "Upstream MCP redirect blocked" }, { status: 502, headers: { "cache-control": "no-store" } }), userId };
+          }
         }
       } else if (!renewed) {
         return { response: oauthRequired(provider, connector), userId };
