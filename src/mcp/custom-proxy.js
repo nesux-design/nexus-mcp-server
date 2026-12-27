@@ -1,6 +1,6 @@
 import { getCustomConnector, loadCustomCreds } from "./custom-connectors.js";
-import { loadTokens, saveTokens } from "../oauth/store.js";
-import { refreshUpstreamToken } from "../oauth/upstream-mcp-oauth.js";
+import { loadTokens } from "../oauth/store.js";
+import { getOAuthAccessToken } from "../oauth/token-refresh.js";
 
 const HOP_BY_HOP = new Set([
   "connection",
@@ -49,7 +49,9 @@ export async function proxyCustomMcp(request, env, userId, connectorId) {
   if (!headers.has("authorization")) {
     storedToken = await loadTokens(env, `custom:${connectorId}`, userId, secret).catch(() => null);
     if (storedToken?.access_token) {
-      headers.set("authorization", `${storedToken.token_type || "Bearer"} ${storedToken.access_token}`);
+      const accessToken = await getOAuthAccessToken(env, `custom:${connectorId}`, userId);
+      storedToken = await loadTokens(env, `custom:${connectorId}`, userId, secret).catch(() => storedToken);
+      if (accessToken) headers.set("authorization", `${storedToken?.token_type || "Bearer"} ${accessToken}`);
     } else {
       const creds = await loadCustomCreds(env, userId, connectorId).catch(() => null);
       if (creds?.type === "bearer" && creds.value) {
@@ -73,18 +75,10 @@ export async function proxyCustomMcp(request, env, userId, connectorId) {
     // Silent OAuth refresh + single retry on 401 for custom OAuth MCP connectors
     if (upstream.status === 401 && storedToken?.refresh_token && (storedToken.token_endpoint || connector.tokenEndpoint)) {
       try {
-        const refreshed = await refreshUpstreamToken({
-          tokenEndpoint: storedToken.token_endpoint || connector.tokenEndpoint,
-          clientId: storedToken.client_id || null,
-          clientSecret: storedToken.client_secret || null,
-          tokenEndpointAuthMethod: storedToken.token_endpoint_auth_method || "none",
-          refreshToken: storedToken.refresh_token,
-          resource: storedToken.resource || connector.url,
-        });
-        if (refreshed?.access_token) {
-          const merged = { ...storedToken, ...refreshed, refresh_token: refreshed.refresh_token || storedToken.refresh_token };
-          await saveTokens(env, `custom:${connectorId}`, merged, userId, secret);
-          headers.set("authorization", `${merged.token_type || "Bearer"} ${merged.access_token}`);
+        const accessToken = await getOAuthAccessToken(env, `custom:${connectorId}`, userId, { forceRefresh: true });
+        if (accessToken) {
+          const refreshed = await loadTokens(env, `custom:${connectorId}`, userId, secret).catch(() => storedToken);
+          headers.set("authorization", `${refreshed?.token_type || "Bearer"} ${accessToken}`);
           upstream = await fetchWithTimeout(connector.url, { method, headers, body });
         }
       } catch (refreshErr) {
