@@ -72,6 +72,9 @@ const CATALOG = {
     { name: "github_list_issues", description: "List repository issues", inputSchema: { type: "object", properties: { owner: { type: "string" }, repo: { type: "string" }, state: { type: "string" }, per_page: { type: "number" } }, required: ["owner", "repo"] } },
     { name: "github_create_issue", description: "Create an issue in a repository", inputSchema: { type: "object", properties: { owner: { type: "string" }, repo: { type: "string" }, title: { type: "string" }, body: { type: "string" } }, required: ["owner", "repo", "title"] } },
     { name: "github_list_pull_requests", description: "List pull requests in a repository", inputSchema: { type: "object", properties: { owner: { type: "string" }, repo: { type: "string" }, state: { type: "string" }, per_page: { type: "number" } }, required: ["owner", "repo"] } },
+    { name: "github_list_branches", description: "List branches in a repository", inputSchema: { type: "object", properties: { owner: { type: "string" }, repo: { type: "string" }, per_page: { type: "number" } }, required: ["owner", "repo"] } },
+    { name: "github_create_branch", description: "Create a new branch from base branch SHA", inputSchema: { type: "object", properties: { owner: { type: "string" }, repo: { type: "string" }, branch: { type: "string" }, from_branch: { type: "string" } }, required: ["owner", "repo", "branch"] } },
+    { name: "github_create_pull_request", description: "Open a pull request on GitHub", inputSchema: { type: "object", properties: { owner: { type: "string" }, repo: { type: "string" }, title: { type: "string" }, head: { type: "string" }, base: { type: "string" }, body: { type: "string" } }, required: ["owner", "repo", "title", "head"] } },
     { name: "github_create_or_update_file", description: "Create or update a repository file", inputSchema: { type: "object", properties: { owner: { type: "string" }, repo: { type: "string" }, path: { type: "string" }, content: { type: "string" }, message: { type: "string" }, branch: { type: "string" }, sha: { type: "string" } }, required: ["owner", "repo", "path", "content", "message"] } }
   ],
   discord: [
@@ -476,6 +479,49 @@ async function executeTool(env, provider, userId, name, args) {
       });
       const j = await response.json().catch(() => ({}));
       return response.ok ? toolResult(j) : toolResult({ error: j.message || "GitHub API error" }, true);
+    }
+    if (name === "github_list_branches") {
+      if (!owner || !repoName) return toolResult({ error: "owner and repo are required" }, true);
+      const perPage = Math.min(Math.max(Number(args.per_page) || 30, 1), 100);
+      const { ok, j } = await apiJson(`${api}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}/branches?per_page=${perPage}`, headers);
+      return ok ? toolResult(j) : toolResult({ error: j.message || "GitHub API error" }, true);
+    }
+    if (name === "github_create_branch") {
+      if (!owner || !repoName || !args.branch) return toolResult({ error: "owner, repo and branch are required" }, true);
+      const baseName = String(args.from_branch || "main").trim();
+      const refRes = await apiJson(`${api}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}/git/ref/heads/${encodeURIComponent(baseName)}`, headers);
+      if (!refRes.ok || !refRes.j?.object?.sha) {
+        return toolResult({ error: refRes.j?.message || `Base branch '${baseName}' not found` }, true);
+      }
+      const createRes = await fetch(`${api}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}/git/refs`, {
+        method: "POST",
+        headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify({ ref: `refs/heads/${String(args.branch).trim()}`, sha: refRes.j.object.sha })
+      });
+      const cj = await createRes.json().catch(() => ({}));
+      if (createRes.ok) return toolResult({ created: true, ref: cj.ref, sha: cj.object?.sha });
+      // Gracefully tolerate already-existing branch so iterative agent pushes work cleanly
+      if (createRes.status === 422 && /already exists/i.test(String(cj.message || ""))) {
+        return toolResult({ created: false, existed: true, ref: `refs/heads/${String(args.branch).trim()}` });
+      }
+      return toolResult({ error: cj.message || "Failed to create branch" }, true);
+    }
+    if (name === "github_create_pull_request") {
+      if (!owner || !repoName || !args.title || !args.head) return toolResult({ error: "owner, repo, title and head are required" }, true);
+      const prRes = await fetch(`${api}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}/pulls`, {
+        method: "POST",
+        headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify({
+          title: String(args.title).slice(0, 200),
+          head: String(args.head).trim(),
+          base: String(args.base || "main").trim(),
+          body: String(args.body || "").slice(0, 8000)
+        })
+      });
+      const pj = await prRes.json().catch(() => ({}));
+      return prRes.ok
+        ? toolResult({ number: pj.number, url: pj.html_url, state: pj.state, title: pj.title })
+        : toolResult({ error: pj.message || "Failed to open pull request" }, true);
     }
   }
 
