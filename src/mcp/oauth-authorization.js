@@ -17,7 +17,8 @@ function validateScope(scope, provider) { const requested = String(scope || "mcp
 async function loadClientMetadata(clientId) {
   const checked = validatePublicHttpsUrl(clientId);
   if (!checked.ok) return null;
-  const response = await fetch(checked.url, { headers: { accept: "application/json" }, redirect: "error", signal: AbortSignal.timeout(5000) });
+  const response = await fetch(checked.url, { headers: { accept: "application/json" }, redirect: "manual", signal: AbortSignal.timeout(5000) });
+  if (response.status >= 300 && response.status < 400) return null;
   if (!response.ok) return null;
   const length = Number(response.headers.get("content-length") || 0);
   if (length > 32768) return null;

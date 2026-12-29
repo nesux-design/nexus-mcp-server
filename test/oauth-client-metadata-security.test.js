@@ -23,5 +23,10 @@ test("OAuth client metadata fetches use HTTPS with redirect following disabled",
   const metadata = await fetchClientIdMetadata("https://client.example/.well-known/oauth-client");
   assert.equal(metadata.client_name, "Test client");
   assert.equal(captured.url, "https://client.example/.well-known/oauth-client");
-  assert.equal(captured.init.redirect, "error");
+  assert.equal(captured.init.redirect, "manual");
+});
+
+test("OAuth client metadata explicitly blocks 3xx redirects", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 302, headers: { location: "https://127.0.0.1/secret" } }));
+  await assert.rejects(fetchClientIdMetadata("https://client.example/.well-known/oauth-client"), /redirect blocked/i);
 });

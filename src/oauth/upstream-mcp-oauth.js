@@ -39,7 +39,10 @@ async function jsonFetch(url, options = {}) {
     accept: "application/json",
     ...(options.headers || {}),
   };
-  const response = await fetch(checked.url, { ...options, headers, redirect: "error", signal: options.signal || AbortSignal.timeout(10000) });
+  const response = await fetch(checked.url, { ...options, headers, redirect: "manual", signal: options.signal || AbortSignal.timeout(10000) });
+  if (response.status >= 300 && response.status < 400) {
+    throw new Error(`Upstream OAuth redirect blocked (${response.status})`);
+  }
   const text = await response.text();
   let body = null;
   try {
@@ -126,21 +129,25 @@ async function discoverUpstreamOAuth(resourceMetadataUrl, expectedResource) {
     try {
       const probe = await fetch(expectedResource, {
         method: "GET",
-        redirect: "error",
+        redirect: "manual",
         signal: AbortSignal.timeout(10000),
         headers: {
           "user-agent": "NEXUS-MCP-Gateway/1.0",
           accept: "application/json, text/event-stream",
         },
       });
-      const wwwUrl = extractResourceMetadataUrlFromWwwAuth(probe.headers.get("www-authenticate"));
-      if (wwwUrl) {
-        candidates = [wwwUrl, ...candidates.filter((c) => c !== wwwUrl)];
-      } else if (probe.ok) {
-        const ct = probe.headers.get("content-type") || "";
-        if (ct.includes("application/json")) {
-          const maybe = await probe.json().catch(() => null);
-          if (maybe?.authorization_servers?.length) protectedResource = maybe;
+      if (probe.status >= 300 && probe.status < 400) {
+        // Do not follow redirects during discovery; fall through to well-known metadata candidates.
+      } else {
+        const wwwUrl = extractResourceMetadataUrlFromWwwAuth(probe.headers.get("www-authenticate"));
+        if (wwwUrl) {
+          candidates = [wwwUrl, ...candidates.filter((c) => c !== wwwUrl)];
+        } else if (probe.ok) {
+          const ct = probe.headers.get("content-type") || "";
+          if (ct.includes("application/json")) {
+            const maybe = await probe.json().catch(() => null);
+            if (maybe?.authorization_servers?.length) protectedResource = maybe;
+          }
         }
       }
     } catch {}

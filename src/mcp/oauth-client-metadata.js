@@ -27,9 +27,10 @@ export async function fetchClientIdMetadata(clientId) {
     const response = await fetch(clientId, {
       method: "GET",
       headers: { accept: "application/json" },
-      redirect: "error",
+      redirect: "manual",
       signal: controller.signal
     });
+    if (response.status >= 300 && response.status < 400) throw new Error(`Client metadata redirect blocked (${response.status})`);
     if (!response.ok) throw new Error(`Client metadata request failed with HTTP ${response.status}`);
     const contentType = response.headers.get("content-type") || "";
     if (!contentType.toLowerCase().includes("application/json")) throw new Error("Client metadata document must be JSON");

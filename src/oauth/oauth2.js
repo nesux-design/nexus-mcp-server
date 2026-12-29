@@ -83,9 +83,12 @@ async function tokenRequest(oauth, body, auth) {
     method: "POST",
     headers,
     body,
-    redirect: "error",
+    redirect: "manual",
     signal: AbortSignal.timeout(15000)
   });
+  if (response.status >= 300 && response.status < 400) {
+    throw new Error(`OAuth token redirect blocked (${response.status})`);
+  }
   const text = await response.text();
   if (!response.ok) throw new Error(`OAuth token request failed (${response.status}): ${text.slice(0, 500)}`);
   return JSON.parse(text);
