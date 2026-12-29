@@ -1,6 +1,15 @@
 import { getCustomConnector, loadCustomCreds } from "./custom-connectors.js";
 import { loadTokens } from "../oauth/store.js";
 import { getOAuthAccessToken } from "../oauth/token-refresh.js";
+import {
+  MCP_PROTOCOL_VERSION,
+  buildMcpHeaders,
+  enrichAndSortTools,
+  sortResources,
+  sortPrompts,
+  normalizeMcpToolResult,
+} from "./protocol.js";
+import { executeDualEraMcpRpc, executePaginatedList } from "./proxy.js";
 
 const HOP_BY_HOP = new Set([
   "connection",
@@ -30,6 +39,16 @@ function filteredHeaders(request) {
   return headers;
 }
 
+function jsonRpcHeaders(extra = {}) {
+  return {
+    "content-type": "application/json",
+    accept: "application/json, text/event-stream",
+    "cache-control": "no-store",
+    "mcp-protocol-version": MCP_PROTOCOL_VERSION,
+    ...extra,
+  };
+}
+
 async function fetchWithTimeout(url, init, timeoutMs = 30_000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -40,13 +59,7 @@ async function fetchWithTimeout(url, init, timeoutMs = 30_000) {
   }
 }
 
-export async function proxyCustomMcp(request, env, userId, connectorId) {
-  const connector = await getCustomConnector(env, userId, connectorId);
-  if (!connector?.url) {
-    return Response.json({ error: "Custom MCP connector not found" }, { status: 404 });
-  }
-
-  const headers = filteredHeaders(request);
+async function resolveCustomAuthHeaders(env, userId, connectorId, headers) {
   const secret = env.NEXUS_TOKEN_ENCRYPTION_SECRET || env.NEXUS_INTERNAL_AUTH_SECRET;
   let storedToken = null;
   if (!headers.has("authorization")) {
@@ -66,16 +79,33 @@ export async function proxyCustomMcp(request, env, userId, connectorId) {
       }
     }
   }
+  return { storedToken, secret };
+}
 
-  const method = request.method;
-  const body = ["GET", "HEAD"].includes(method) ? undefined : await request.arrayBuffer();
-  const contentType = request.headers.get("content-type");
-  if (contentType) headers.set("content-type", contentType);
+async function sendCustomUpstream(env, userId, connectorId, method, body, extraHeaders = {}, baseHeaders = null) {
+  const connector = await getCustomConnector(env, userId, connectorId);
+  if (!connector?.url) {
+    return { response: Response.json({ error: "Custom MCP connector not found" }, { status: 404 }), userId };
+  }
+  const headers = baseHeaders ? new Headers(baseHeaders) : new Headers();
+  const { storedToken, secret } = await resolveCustomAuthHeaders(env, userId, connectorId, headers);
+  for (const [k, v] of Object.entries(extraHeaders || {})) {
+    if (v != null && v !== "") headers.set(k, String(v));
+  }
+  if (body !== undefined && !headers.has("content-type")) headers.set("content-type", "application/json");
+  if (!headers.has("accept")) headers.set("accept", "application/json, text/event-stream");
 
   try {
-    let upstream = await fetchWithTimeout(connector.url, { method, headers, body });
+    let upstream = await fetchWithTimeout(connector.url, {
+      method,
+      headers,
+      body: ["GET", "HEAD", "DELETE"].includes(method) ? undefined : body,
+    });
     if (upstream.status >= 300 && upstream.status < 400) {
-      return Response.json({ error: "Upstream custom MCP redirect blocked" }, { status: 502, headers: { "cache-control": "no-store" } });
+      return {
+        response: Response.json({ error: "Upstream custom MCP redirect blocked" }, { status: 502, headers: { "cache-control": "no-store" } }),
+        userId,
+      };
     }
 
     // Silent OAuth refresh + single retry on 401 for custom OAuth MCP connectors
@@ -85,9 +115,16 @@ export async function proxyCustomMcp(request, env, userId, connectorId) {
         if (accessToken) {
           const refreshed = await loadTokens(env, `custom:${connectorId}`, userId, secret).catch(() => storedToken);
           headers.set("authorization", `${refreshed?.token_type || "Bearer"} ${accessToken}`);
-          upstream = await fetchWithTimeout(connector.url, { method, headers, body });
+          upstream = await fetchWithTimeout(connector.url, {
+            method,
+            headers,
+            body: ["GET", "HEAD", "DELETE"].includes(method) ? undefined : body,
+          });
           if (upstream.status >= 300 && upstream.status < 400) {
-            return Response.json({ error: "Upstream custom MCP redirect blocked" }, { status: 502, headers: { "cache-control": "no-store" } });
+            return {
+              response: Response.json({ error: "Upstream custom MCP redirect blocked" }, { status: 502, headers: { "cache-control": "no-store" } }),
+              userId,
+            };
           }
         }
       } catch (refreshErr) {
@@ -101,18 +138,171 @@ export async function proxyCustomMcp(request, env, userId, connectorId) {
     }
     outHeaders.set("cache-control", "no-store");
     outHeaders.set("x-content-type-options", "nosniff");
-    return new Response(upstream.body, {
-      status: upstream.status,
-      statusText: upstream.statusText,
-      headers: outHeaders,
-    });
+    return {
+      response: new Response(upstream.body, {
+        status: upstream.status,
+        statusText: upstream.statusText,
+        headers: outHeaders,
+      }),
+      userId,
+      connector,
+    };
   } catch (e) {
     if (e?.name === "AbortError") {
-      return Response.json({ error: "Upstream custom MCP request timed out" }, { status: 504 });
+      return { response: Response.json({ error: "Upstream custom MCP request timed out" }, { status: 504 }), userId };
     }
+    return {
+      response: Response.json(
+        { error: "Upstream custom MCP request failed", message: e?.message || String(e) },
+        { status: 502 }
+      ),
+      userId,
+    };
+  }
+}
+
+export async function proxyCustomMcp(request, env, userId, connectorId) {
+  const headers = filteredHeaders(request);
+  const method = request.method;
+  const body = ["GET", "HEAD", "DELETE"].includes(method) ? undefined : await request.arrayBuffer();
+  const contentType = request.headers.get("content-type");
+  if (contentType) headers.set("content-type", contentType);
+
+  // Inject SEP-2243 MCP 2026-07-28 headers automatically on JSON-RPC POSTs when missing
+  let extra = {};
+  if (method === "POST" && body && contentType?.includes("application/json")) {
+    try {
+      const parsed = JSON.parse(new TextDecoder().decode(body));
+      if (parsed?.method && !headers.has("mcp-method")) {
+        extra = buildMcpHeaders({
+          method: parsed.method,
+          params: parsed.params,
+          protocolVersion: headers.get("mcp-protocol-version") || MCP_PROTOCOL_VERSION,
+          sessionId: headers.get("mcp-session-id") || null,
+        });
+      }
+    } catch {}
+  }
+
+  const out = await sendCustomUpstream(env, userId, connectorId, method, body, extra, headers);
+  return out.response;
+}
+
+/**
+ * Full MCP 2026-07-28 gateway handler for user-added Custom MCP connectors:
+ * op = "tools" | "call" | "resources" | "resources/read" | "prompts" | "prompts/get" | "health"
+ */
+export async function customMcpGatewayRpc(request, env, userId, connectorId, op) {
+  const connector = await getCustomConnector(env, userId, connectorId);
+  if (!connector?.url) return Response.json({ error: "Custom MCP connector not found" }, { status: 404, headers: jsonRpcHeaders() });
+
+  let body = {};
+  try { body = (await request.json()) || {}; } catch {}
+
+  const sender = (method, payloadBody, extraHeaders) =>
+    sendCustomUpstream(env, userId, connectorId, method, payloadBody, extraHeaders);
+
+  if (op === "tools") {
+    const out = await executePaginatedList(sender, "tools/list", "tools", body.cursor || null);
+    if (!out.response.ok) return Response.json(out.payload || { error: "Custom MCP tools/list failed" }, { status: out.response.status, headers: jsonRpcHeaders() });
+    const tools = enrichAndSortTools(out.items);
     return Response.json(
-      { error: "Upstream custom MCP request failed", message: e?.message || String(e) },
-      { status: 502 }
+      {
+        jsonrpc: "2.0",
+        id: out.payload?.id || null,
+        result: { tools },
+        tools,
+        protocolVersion: out.protocolVersion,
+        transport: out.transport,
+        latencyMs: out.latencyMs,
+        pages: out.pages,
+        truncated: out.truncated,
+      },
+      { status: 200, headers: jsonRpcHeaders() }
     );
   }
+
+  if (op === "call") {
+    const name = typeof body?.name === "string" ? body.name.trim() : "";
+    if (!name || name.length > 512) return Response.json({ error: "Tool name is required" }, { status: 400, headers: jsonRpcHeaders() });
+    const rpcObj = { jsonrpc: "2.0", id: body.id || crypto.randomUUID(), method: "tools/call", params: { name, arguments: body.arguments && typeof body.arguments === "object" ? body.arguments : {} } };
+    const out = await executeDualEraMcpRpc(sender, rpcObj, { closeSession: true });
+    if (!out.response.ok) return Response.json(out.payload || { error: "Custom MCP tools/call failed" }, { status: out.response.status, headers: jsonRpcHeaders() });
+    const normalized = normalizeMcpToolResult(out.payload?.result ?? out.payload);
+    return Response.json(
+      { ...out.payload, normalized, isError: normalized.isError, protocolVersion: out.protocolVersion, transport: out.transport, latencyMs: out.latencyMs },
+      { status: 200, headers: jsonRpcHeaders() }
+    );
+  }
+
+  if (op === "resources") {
+    const out = await executePaginatedList(sender, "resources/list", "resources", body.cursor || null);
+    if (!out.response.ok) return Response.json(out.payload || { error: "Custom MCP resources/list failed" }, { status: out.response.status, headers: jsonRpcHeaders() });
+    const resources = sortResources(out.items);
+    return Response.json(
+      { jsonrpc: "2.0", id: out.payload?.id || null, result: { resources }, resources, protocolVersion: out.protocolVersion, transport: out.transport, latencyMs: out.latencyMs },
+      { status: 200, headers: jsonRpcHeaders() }
+    );
+  }
+
+  if (op === "resources/read") {
+    const uri = typeof body?.uri === "string" ? body.uri.trim() : "";
+    if (!uri || uri.length > 2048) return Response.json({ error: "Resource uri is required" }, { status: 400, headers: jsonRpcHeaders() });
+    const out = await executeDualEraMcpRpc(sender, { jsonrpc: "2.0", id: body.id || crypto.randomUUID(), method: "resources/read", params: { uri } }, { closeSession: true });
+    if (!out.response.ok) return Response.json(out.payload || { error: "Custom MCP resources/read failed" }, { status: out.response.status, headers: jsonRpcHeaders() });
+    return Response.json({ ...out.payload, protocolVersion: out.protocolVersion, transport: out.transport, latencyMs: out.latencyMs }, { status: 200, headers: jsonRpcHeaders() });
+  }
+
+  if (op === "prompts") {
+    const out = await executePaginatedList(sender, "prompts/list", "prompts", body.cursor || null);
+    if (!out.response.ok) return Response.json(out.payload || { error: "Custom MCP prompts/list failed" }, { status: out.response.status, headers: jsonRpcHeaders() });
+    const prompts = sortPrompts(out.items);
+    return Response.json(
+      { jsonrpc: "2.0", id: out.payload?.id || null, result: { prompts }, prompts, protocolVersion: out.protocolVersion, transport: out.transport, latencyMs: out.latencyMs },
+      { status: 200, headers: jsonRpcHeaders() }
+    );
+  }
+
+  if (op === "prompts/get") {
+    const name = typeof body?.name === "string" ? body.name.trim() : "";
+    if (!name || name.length > 512) return Response.json({ error: "Prompt name is required" }, { status: 400, headers: jsonRpcHeaders() });
+    const out = await executeDualEraMcpRpc(
+      sender,
+      { jsonrpc: "2.0", id: body.id || crypto.randomUUID(), method: "prompts/get", params: { name, ...(body.arguments && typeof body.arguments === "object" ? { arguments: body.arguments } : {}) } },
+      { closeSession: true }
+    );
+    if (!out.response.ok) return Response.json(out.payload || { error: "Custom MCP prompts/get failed" }, { status: out.response.status, headers: jsonRpcHeaders() });
+    return Response.json({ ...out.payload, protocolVersion: out.protocolVersion, transport: out.transport, latencyMs: out.latencyMs }, { status: 200, headers: jsonRpcHeaders() });
+  }
+
+  if (op === "health") {
+    const secret = env.NEXUS_TOKEN_ENCRYPTION_SECRET || env.NEXUS_INTERNAL_AUTH_SECRET;
+    const tok = secret ? await loadTokens(env, `custom:${connectorId}`, userId, secret).catch(() => null) : null;
+    const t0 = Date.now();
+    const out = await executeDualEraMcpRpc(sender, { jsonrpc: "2.0", id: crypto.randomUUID(), method: "ping", params: {} }, { closeSession: true });
+    const healthy = out.response.ok && !out.payload?.error;
+    return Response.json(
+      {
+        ok: true,
+        connectorId,
+        healthy,
+        status: out.response.status,
+        protocolVersion: out.protocolVersion,
+        transport: out.transport,
+        latencyMs: Date.now() - t0,
+        capabilities: out.capabilities || null,
+        serverInfo: out.serverInfo || null,
+        tokenStatus: {
+          hasOAuthToken: Boolean(tok?.access_token),
+          hasRefreshToken: Boolean(tok?.refresh_token),
+          expiresAt: tok?.expires_at || null,
+          isExpired: Boolean(tok?.expires_at && Number(tok.expires_at) <= Date.now()),
+        },
+        error: healthy ? null : (out.payload?.error?.message || out.payload?.error || `HTTP ${out.response.status}`),
+      },
+      { status: 200, headers: jsonRpcHeaders() }
+    );
+  }
+
+  return Response.json({ error: "Unknown gateway operation" }, { status: 404, headers: jsonRpcHeaders() });
 }

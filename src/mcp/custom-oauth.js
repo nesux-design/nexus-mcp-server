@@ -30,11 +30,12 @@ async function makeState(env, record) {
   const encrypted = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await key(env), encoder.encode(JSON.stringify({ ...record, exp: Math.floor(Date.now() / 1000) + STATE_TTL })));
   return `${b64(iv)}.${b64(new Uint8Array(encrypted))}`;
 }
-async function readState(env, value, connectorId) {
+async function readState(env, value, connectorId = null) {
   try {
     const [iv, ciphertext] = String(value || "").split(".");
     const record = JSON.parse(decoder.decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes(iv) }, await key(env), bytes(ciphertext))));
-    if (record.connectorId !== connectorId || !record.userId || Number(record.exp) < Math.floor(Date.now() / 1000)) return null;
+    if (!record.userId || !record.connectorId || Number(record.exp) < Math.floor(Date.now() / 1000)) return null;
+    if (connectorId && record.connectorId !== connectorId) return null;
     return record;
   } catch {
     return null;
@@ -93,10 +94,11 @@ async function exchange(connector, client, code, verifier, redirectUri) {
   return body;
 }
 export async function handleCustomOAuth(request, env, path) {
-  const match = path.match(/^\/oauth\/custom\/([A-Za-z0-9_-]+)\/(start|callback)$/);
-  if (!match) return null;
-  const connectorId = match[1];
-  const mode = match[2];
+  const sharedCallback = path === "/oauth/custom/callback";
+  const match = sharedCallback ? null : path.match(/^\/oauth\/custom\/([A-Za-z0-9_-]+)\/(start|callback)$/);
+  if (!sharedCallback && !match) return null;
+  let connectorId = match ? match[1] : null;
+  const mode = sharedCallback ? "callback" : match[2];
   const url = new URL(request.url);
   const internalUser = mode === "start" ? await requireInternalUser(request, env) : null;
   const connector = internalUser ? await getCustomConnector(env, internalUser, connectorId) : null;
@@ -107,11 +109,24 @@ export async function handleCustomOAuth(request, env, path) {
     if (connector.authMode !== "oauth" || !authEndpoint.ok || !tokenEndpoint.ok) return json({ error: "This connector has no safe, complete OAuth discovery metadata" }, 422);
     const verifier = b64(crypto.getRandomValues(new Uint8Array(32)));
     const challenge = b64(new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(verifier))));
-    const redirectUri = new URL(`/oauth/custom/${connectorId}/callback`, request.url).toString();
-    const client = await register(connector, redirectUri);
-    if (!client) return json({ error: "Upstream does not support dynamic client registration" }, 422);
+    const origin = new URL(request.url).origin;
+    let redirectUri = new URL(`/oauth/custom/${connectorId}/callback`, request.url).toString();
+    let client = null;
+    if (connector.cimdSupported) {
+      // MCP 2026-07-28: prefer Client ID Metadata Documents (CIMD) with exact shared callback URI
+      redirectUri = `${origin}/oauth/custom/callback`;
+      client = {
+        clientId: `${origin}/.well-known/mcp-client.json`,
+        clientSecret: null,
+        authMethod: "none",
+        mode: "cimd",
+      };
+    } else {
+      client = await register(connector, redirectUri);
+    }
+    if (!client) return json({ error: "Upstream supports neither CIMD nor dynamic client registration" }, 422);
     const returnTo = sanitizeReturnTo(url.searchParams.get("return_to"));
-    const state = await makeState(env, { connectorId, userId: internalUser, verifier, client, redirectUri, returnTo });
+    const state = await makeState(env, { connectorId, userId: internalUser, verifier, client, redirectUri, returnTo, expectedIssuer: connector.issuer || null });
     const target = new URL(authEndpoint.url);
     target.searchParams.set("response_type", "code");
     target.searchParams.set("client_id", client.clientId);
@@ -126,7 +141,16 @@ export async function handleCustomOAuth(request, env, path) {
   const state = await readState(env, url.searchParams.get("state"), connectorId);
   if (!state) {
     if (prefersJson(request)) return json({ error: "Invalid or expired OAuth state" }, 400);
-    return redirectReturn(null, { mcp_error: `custom:${connectorId}`, reason: "Authorization link expired. Try again." });
+    return redirectReturn(null, { mcp_error: `custom:${connectorId || "unknown"}`, reason: "Authorization link expired. Try again." });
+  }
+  connectorId = state.connectorId;
+  // RFC 9207: validate `iss` query parameter whenever present and an expected issuer was recorded
+  const callbackIss = url.searchParams.get("iss");
+  if (callbackIss && state.expectedIssuer && callbackIss.replace(/\/$/, "") !== state.expectedIssuer.replace(/\/$/, "")) {
+    const reason = "OAuth issuer mismatch detected (RFC 9207 validation failed).";
+    await saveErr(env, state.userId, connectorId, reason);
+    if (prefersJson(request)) return json({ error: "invalid_issuer", description: reason }, 400);
+    return redirectReturn(state.returnTo, { mcp_error: `custom:${connectorId}`, reason });
   }
   if (url.searchParams.get("error")) {
     const reason = url.searchParams.get("error_description") || url.searchParams.get("error");

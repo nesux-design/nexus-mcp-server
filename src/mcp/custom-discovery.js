@@ -92,12 +92,18 @@ export async function discoverCustomMcp(endpoint) {
           ? protectedResource.scopes_supported.filter((value) => typeof value === "string").slice(0, 100)
           : []);
     const authMode = safeAuthorizationServer ? "oauth" : "unknown";
+    const issuer = typeof authorizationServer?.issuer === "string" && /^https:\/\//i.test(authorizationServer.issuer)
+      ? authorizationServer.issuer.replace(/\/$/, "")
+      : null;
+    const cimdSupported = Boolean(authorizationServer?.client_id_metadata_document_supported);
     return {
       ok: true,
       endpoint: url.toString().replace(/\/$/, ""),
       authMode,
       protectedResource,
       authorizationServer,
+      issuer,
+      cimdSupported,
       authorizationEndpoint: safeAuthorizationServer ? authorizationEndpoint.url : null,
       tokenEndpoint: safeAuthorizationServer ? tokenEndpoint.url : null,
       registrationEndpoint: registrationEndpoint?.ok ? registrationEndpoint.url : null,

@@ -103,7 +103,7 @@ export function connectorLogo(url, explicitLogo) {
 
 function publicConnector(c, status = null) {
   const identity = connectorLogo(c.url, c.logoUrl);
-  const oauthReady = Boolean(c.authMode === "oauth" && c.authorizationEndpoint && c.tokenEndpoint && c.registrationEndpoint);
+  const oauthReady = Boolean(c.authMode === "oauth" && c.authorizationEndpoint && c.tokenEndpoint && (c.registrationEndpoint || c.cimdSupported));
   const hasOAuthToken = Boolean(status?.hasOAuthToken);
   const hasCredentials = Boolean(c.hasCredentials);
   const connectionSource = hasOAuthToken ? "oauth" : (hasCredentials ? "api_key" : (c.authMode === "none" ? "open" : null));
@@ -116,6 +116,8 @@ function publicConnector(c, status = null) {
     initial: c.initial || connectorInitial(c.name),
     authMode: c.authMode || "unknown",
     discoveryStatus: c.discoveryStatus || "unverified",
+    issuer: c.issuer || null,
+    cimdSupported: Boolean(c.cimdSupported),
     authorizationEndpoint: c.authorizationEndpoint || null,
     tokenEndpoint: c.tokenEndpoint || null,
     registrationEndpoint: c.registrationEndpoint || null,
@@ -260,6 +262,8 @@ export async function handleCustomConnectorApi(request, env, userId) {
       initial: connectorInitial(name),
       authMode: creds ? creds.type : (requestedNone ? "none" : discovery.authMode),
       discoveryStatus: discoveryStatus(discovery),
+      issuer: discovery.issuer || null,
+      cimdSupported: Boolean(discovery.cimdSupported),
       authorizationEndpoint: discovery.authorizationEndpoint,
       tokenEndpoint: discovery.tokenEndpoint,
       registrationEndpoint: discovery.registrationEndpoint,

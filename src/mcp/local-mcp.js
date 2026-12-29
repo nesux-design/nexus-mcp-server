@@ -6,6 +6,7 @@
 
 import { getOAuthAccessToken } from "./proxy.js";
 import { loadTokens } from "../oauth/store.js";
+import { MCP_PROTOCOL_VERSION, enrichAndSortTools } from "./protocol.js";
 
 function json(data, status = 200) {
   return Response.json(data, {
@@ -657,16 +658,26 @@ export async function handleLocalMcp(request, env, provider, userId) {
 
   if (method === "initialize") {
     return rpcResult(id, {
-      protocolVersion: params?.protocolVersion || "2025-06-18",
-      capabilities: { tools: {} },
-      serverInfo: { name: `nexus-${provider}-mcp`, version: "0.10.6" }
+      protocolVersion: params?.protocolVersion || MCP_PROTOCOL_VERSION,
+      capabilities: { tools: { listChanged: false }, resources: {}, prompts: {} },
+      serverInfo: { name: `nexus-${provider}-mcp`, version: "0.12.0" }
     });
   }
   if (method === "notifications/initialized") {
     return new Response(null, { status: 204 });
   }
+  if (method === "ping") {
+    return rpcResult(id, { ok: true, provider, protocolVersion: MCP_PROTOCOL_VERSION });
+  }
   if (method === "tools/list") {
-    return rpcResult(id, { tools: CATALOG[provider] || [] });
+    const tools = enrichAndSortTools(CATALOG[provider] || []);
+    return json({ jsonrpc: "2.0", id: id ?? null, result: { tools } }, 200);
+  }
+  if (method === "resources/list") {
+    return rpcResult(id, { resources: [] });
+  }
+  if (method === "prompts/list") {
+    return rpcResult(id, { prompts: [] });
   }
   if (method === "tools/call") {
     try {

@@ -211,6 +211,14 @@ export async function handleTinyFishApiMcp(request, env, rawBody = null, fallbac
     }));
   }
 
+  if (msg.method === "resources/list") {
+    return addFallbackHdr(rpcJson({ jsonrpc: "2.0", id: msg.id ?? 1, result: { resources: [] } }));
+  }
+
+  if (msg.method === "prompts/list") {
+    return addFallbackHdr(rpcJson({ jsonrpc: "2.0", id: msg.id ?? 1, result: { prompts: [] } }));
+  }
+
   if (msg.method === "tools/call") {
     const toolName = msg.params?.name;
     const toolArgs = msg.params?.arguments || {};

@@ -1,6 +1,14 @@
 import { CONNECTORS, publicConnectorList } from "./config/connectors.js";
 import { loadTokens, deleteTokens } from "./src/oauth/store.js";
-import { mcpToolCall, mcpToolsList } from "./src/mcp/proxy.js";
+import {
+  mcpToolCall,
+  mcpToolsList,
+  mcpResourcesList,
+  mcpResourceRead,
+  mcpPromptsList,
+  mcpPromptGet,
+  mcpHealthCheck,
+} from "./src/mcp/proxy.js";
 import { handleRealMcp } from "./src/mcp/real-server.js";
 import { handleMcpTokenSync } from "./src/mcp/token-sync.js";
 import { handleOAuth } from "./src/oauth/routes.js";
@@ -10,11 +18,16 @@ import { handleMcpAuthorize } from "./src/mcp/oauth-authorization.js";
 import { handleMcpToken } from "./src/mcp/oauth-token.js";
 import { OAuthCodeStore } from "./src/mcp/oauth-code-store-do.js";
 import { handleCustomConnectorApi } from "./src/mcp/custom-connectors.js";
-import { proxyCustomMcp } from "./src/mcp/custom-proxy.js";
+import { proxyCustomMcp, customMcpGatewayRpc } from "./src/mcp/custom-proxy.js";
 import { handleCustomOAuth } from "./src/mcp/custom-oauth.js";
 import { requireInternalUser } from "./src/security/internal-auth.js";
+import {
+  MCP_PROTOCOL_VERSION,
+  MCP_SUPPORTED_VERSIONS,
+  buildClientIdMetadataDocument,
+} from "./src/mcp/protocol.js";
 
-const VERSION = "0.11.0";
+const VERSION = "0.12.0";
 const ERR_PREFIX = "mcp_err:";
 
 async function readLastOAuthError(env, userId, id) {
@@ -57,7 +70,8 @@ function baseHeaders(requestId) {
     "x-frame-options": "DENY",
     "referrer-policy": "no-referrer",
     "x-request-id": requestId,
-    "x-nexus-version": VERSION
+    "x-nexus-version": VERSION,
+    "mcp-protocol-version": MCP_PROTOCOL_VERSION,
   };
 }
 
@@ -76,6 +90,7 @@ function withMeta(response, requestId) {
   const headers = new Headers(response.headers);
   headers.set("x-request-id", requestId);
   headers.set("x-nexus-version", VERSION);
+  if (!headers.has("mcp-protocol-version")) headers.set("mcp-protocol-version", MCP_PROTOCOL_VERSION);
   return new Response(response.body, {
     status: response.status,
     statusText: response.statusText,
@@ -102,10 +117,42 @@ export default {
             server: "nexus-mcp-server",
             status: "ok",
             version: VERSION,
-            features: ["catalog-mcp", "custom-mcp-connect", "oauth-return-redirect", "live-status"]
+            mcpProtocolVersion: MCP_PROTOCOL_VERSION,
+            supportedProtocolVersions: MCP_SUPPORTED_VERSIONS,
+            features: [
+              "stateless-streamable-http-2026-07-28",
+              "sep-2243-routable-headers",
+              "legacy-session-handshake-fallback",
+              "cimd-client-metadata",
+              "rfc-9207-issuer-check",
+              "paginated-deterministic-lists",
+              "resources-prompts-health-primitives",
+              "tool-risk-annotations",
+              "prompt-injection-sanitization",
+              "catalog-mcp",
+              "custom-mcp-connect",
+              "oauth-return-redirect",
+              "live-status"
+            ]
           },
           { headers: jsonHeaders(requestId) }
         );
+      }
+
+      // MCP 2026-07-28 public Client ID Metadata Document (CIMD)
+      if (pathname === "/.well-known/mcp-client.json" && request.method === "GET") {
+        const origin = url.origin;
+        const doc = buildClientIdMetadataDocument(origin, [
+          `${origin}/oauth/custom/callback`,
+          `${origin}/oauth/callback`,
+        ]);
+        return Response.json(doc, {
+          status: 200,
+          headers: {
+            ...jsonHeaders(requestId),
+            "cache-control": "public, max-age=3600",
+          }
+        });
       }
 
       if (pathname === "/connectors" && request.method === "GET") {
@@ -118,15 +165,18 @@ export default {
           {
             server: "nexus-mcp-server",
             version: VERSION,
+            mcpProtocolVersion: MCP_PROTOCOL_VERSION,
             authenticated: Boolean(userId),
             connectors,
+            gatewayPrimitives: ["tools", "call", "resources", "resources/read", "prompts", "prompts/get", "health"],
             customMcp: {
               list: "GET /custom-mcp",
               add: "POST /custom-mcp",
               credentials: "POST /custom-mcp/:id/credentials",
               disconnect: "POST /custom-mcp/:id/disconnect",
               remove: "DELETE /custom-mcp/:id",
-              use: "POST /mcp/custom/:id"
+              use: "POST /mcp/custom/:id",
+              gateway: "POST /gateway/custom/:id/{tools,call,resources,resources/read,prompts,prompts/get,health}"
             }
           },
           { headers: jsonHeaders(requestId) }
@@ -178,6 +228,17 @@ export default {
           );
         }
         const response = await handleCustomConnectorApi(request, env, userId);
+        return withMeta(response, requestId);
+      }
+
+      // Custom MCP full 2026-07-28 gateway endpoints
+      const customGwMatch = pathname.match(/^\/gateway\/custom\/([a-zA-Z0-9_-]+)\/(tools|call|resources\/read|resources|prompts\/get|prompts|health)$/);
+      if (customGwMatch && request.method === "POST") {
+        const userId = await requireInternalUser(request, env);
+        if (!userId) {
+          return Response.json({ error: "Unauthorized" }, { status: 401, headers: jsonHeaders(requestId) });
+        }
+        const response = await customMcpGatewayRpc(request, env, userId, customGwMatch[1], customGwMatch[2]);
         return withMeta(response, requestId);
       }
 
@@ -257,16 +318,19 @@ export default {
         return withMeta(response, requestId);
       }
 
-      const toolsMatch = pathname.match(/^\/gateway\/([a-zA-Z0-9_-]+)\/tools$/);
-      if (toolsMatch && request.method === "POST") {
-        const response = await mcpToolsList(request, env, toolsMatch[1]);
-        return withMeta(response, requestId);
-      }
-
-      const callMatch = pathname.match(/^\/gateway\/([a-zA-Z0-9_-]+)\/call$/);
-      if (callMatch && request.method === "POST") {
-        const response = await mcpToolCall(request, env, callMatch[1]);
-        return withMeta(response, requestId);
+      const gwMatch = pathname.match(/^\/gateway\/([a-zA-Z0-9_-]+)\/(tools|call|resources\/read|resources|prompts\/get|prompts|health)$/);
+      if (gwMatch && request.method === "POST") {
+        const provider = gwMatch[1];
+        const op = gwMatch[2];
+        let response;
+        if (op === "tools") response = await mcpToolsList(request, env, provider);
+        else if (op === "call") response = await mcpToolCall(request, env, provider);
+        else if (op === "resources") response = await mcpResourcesList(request, env, provider);
+        else if (op === "resources/read") response = await mcpResourceRead(request, env, provider);
+        else if (op === "prompts") response = await mcpPromptsList(request, env, provider);
+        else if (op === "prompts/get") response = await mcpPromptGet(request, env, provider);
+        else if (op === "health") response = await mcpHealthCheck(request, env, provider);
+        if (response) return withMeta(response, requestId);
       }
 
       return new Response("Not Found", { status: 404, headers: baseHeaders(requestId) });
