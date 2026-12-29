@@ -27,7 +27,7 @@ import {
   buildClientIdMetadataDocument,
 } from "./src/mcp/protocol.js";
 
-const VERSION = "0.12.0";
+const VERSION = "0.12.1";
 const ERR_PREFIX = "mcp_err:";
 
 async function readLastOAuthError(env, userId, id) {
@@ -50,11 +50,12 @@ async function resolveConnectorState(env, userId, item) {
   ]);
   const hasOAuth = Boolean(tok?.access_token);
   const expired = Boolean(tok?.expires_at && Number(tok.expires_at) <= Date.now() && !tok?.refresh_token);
-  const connected = (hasOAuth && !expired) || hasApiKey || hasBridge;
-  const connectionSource = (hasOAuth && !expired) ? "oauth" : (hasApiKey ? "api_key" : (hasBridge ? "bridge" : null));
+  const connected = (hasOAuth && !expired) || hasApiKey;
+  const connectionSource = (hasOAuth && !expired) ? "oauth" : (hasApiKey ? "api_key" : null);
   return {
     ...item,
     connected,
+    bridgeConfigured: hasBridge,
     connectionSource,
     hasOAuthToken: hasOAuth,
     hasRefreshToken: Boolean(tok?.refresh_token),
