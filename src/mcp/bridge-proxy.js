@@ -26,6 +26,7 @@ export async function proxyBridgeMcp(request, env, provider) {
   const secret =
     (connector.bridgeSecretEnv && env[connector.bridgeSecretEnv]) ||
     env.NEXUS_TELEGRAM_BRIDGE_SECRET ||
+    env.NEXUS_BRIDGE_SECRET ||
     "";
 
   const headers = new Headers();
