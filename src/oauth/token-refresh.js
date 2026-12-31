@@ -12,6 +12,33 @@ import { refreshUpstreamToken, discoverUpstreamOAuth } from "./upstream-mcp-oaut
 const TOKEN_REFRESH_SKEW_MS = 60_000;
 const tokenRefreshesInFlight = new Map();
 
+export function isTokenRefreshDue(record, now = Date.now(), refreshAheadMs = TOKEN_REFRESH_SKEW_MS) {
+  const expiresAt = Number(record?.expires_at || 0);
+  return Boolean(record?.refresh_token && expiresAt > 0 && expiresAt <= now + Math.max(0, refreshAheadMs));
+}
+
+export function refreshDueOAuthTokensInBackground(env, userId, connectors, ctx, refreshAheadMs = 10 * 60 * 1000) {
+  if (!userId || !Array.isArray(connectors) || typeof ctx?.waitUntil !== "function") return 0;
+  const providers = connectors
+    .filter((connector) => connector?.refreshPending && CONNECTORS[connector.id]?.auth && ["oauth2", "upstream-oauth"].includes(CONNECTORS[connector.id].auth))
+    .map((connector) => connector.id);
+  if (!providers.length) return 0;
+
+  const refreshTask = (async () => {
+    let nextProvider = 0;
+    const workerCount = Math.min(4, providers.length);
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+      while (nextProvider < providers.length) {
+        const provider = providers[nextProvider++];
+        await getOAuthAccessToken(env, provider, userId, { refreshAheadMs })
+          .catch((err) => console.error("Background OAuth refresh failed", provider, err && err.message));
+      }
+    }));
+  })();
+  ctx.waitUntil(refreshTask);
+  return providers.length;
+}
+
 export async function refreshProviderTokens(env, provider, record) {
   if (!record?.refresh_token) throw new Error("No refresh_token stored for " + provider);
   if (isOAuthProvider(provider)) {
@@ -51,12 +78,12 @@ export async function refreshProviderTokens(env, provider, record) {
 }
 
 /** Universal access token with silent refresh for every native MCP OAuth provider. */
-export async function getOAuthAccessToken(env, provider, userId, { forceRefresh = false } = {}) {
+export async function getOAuthAccessToken(env, provider, userId, { forceRefresh = false, refreshAheadMs = TOKEN_REFRESH_SKEW_MS } = {}) {
   const encryptionSecret = env.NEXUS_TOKEN_ENCRYPTION_SECRET || env.NEXUS_INTERNAL_AUTH_SECRET;
   const record = await loadTokens(env, provider, userId, encryptionSecret);
   if (!record?.access_token) return null;
   const expiresAt = Number(record.expires_at || 0);
-  const fresh = expiresAt > Date.now() + TOKEN_REFRESH_SKEW_MS;
+  const fresh = expiresAt > Date.now() + Math.max(0, refreshAheadMs);
   if (!forceRefresh && (!expiresAt || fresh)) return record.access_token;
   if (!record.refresh_token) {
     if (expiresAt && expiresAt <= Date.now()) return null;

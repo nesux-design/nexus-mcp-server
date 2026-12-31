@@ -1,6 +1,11 @@
 import { CONNECTORS, publicConnectorList } from "./config/connectors.js";
 import { loadTokens, deleteTokens } from "./src/oauth/store.js";
 import {
+  getOAuthAccessToken,
+  isTokenRefreshDue,
+  refreshDueOAuthTokensInBackground
+} from "./src/oauth/token-refresh.js";
+import {
   mcpToolCall,
   mcpToolsList,
   mcpResourcesList,
@@ -50,6 +55,7 @@ async function resolveConnectorState(env, userId, item) {
   ]);
   const hasOAuth = Boolean(tok?.access_token);
   const expired = Boolean(tok?.expires_at && Number(tok.expires_at) <= Date.now() && !tok?.refresh_token);
+  const refreshPending = isTokenRefreshDue(tok, Date.now(), 10 * 60 * 1000);
   const connected = (hasOAuth && !expired) || hasApiKey;
   const connectionSource = (hasOAuth && !expired) ? "oauth" : (hasApiKey ? "api_key" : null);
   return {
@@ -60,6 +66,7 @@ async function resolveConnectorState(env, userId, item) {
     hasOAuthToken: hasOAuth,
     hasRefreshToken: Boolean(tok?.refresh_token),
     expiresAt: tok?.expires_at || null,
+    refreshPending,
     lastError: lastError || null
   };
 }
@@ -102,7 +109,7 @@ function withMeta(response, requestId) {
 export { OAuthCodeStore };
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const requestId = crypto.randomUUID();
     const url = new URL(request.url);
     const pathname = url.pathname;
@@ -162,6 +169,7 @@ export default {
         const connectors = userId
           ? await Promise.all(baseList.map((item) => resolveConnectorState(env, userId, item)))
           : baseList;
+        if (userId) refreshDueOAuthTokensInBackground(env, userId, connectors, ctx);
         return Response.json(
           {
             server: "nexus-mcp-server",
@@ -210,6 +218,7 @@ export default {
             ok: true,
             id,
             connected: state.connected,
+            refreshPending: state.refreshPending,
             connectionSource: state.connectionSource,
             hasOAuthToken: state.hasOAuthToken,
             hasRefreshToken: state.hasRefreshToken,

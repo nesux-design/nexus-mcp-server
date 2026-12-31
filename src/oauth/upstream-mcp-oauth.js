@@ -244,6 +244,10 @@ async function buildUpstreamAuthorizationUrl({
   url.searchParams.set("client_id", clientId);
   url.searchParams.set("redirect_uri", redirectUri);
   url.searchParams.set("state", state);
+  if (url.hostname === "accounts.google.com" || url.hostname === "oauth2.googleapis.com") {
+    url.searchParams.set("access_type", "offline");
+    url.searchParams.set("prompt", "consent");
+  }
   if (discovery.resource) url.searchParams.set("resource", discovery.resource);
   url.searchParams.set("code_challenge", codeChallenge);
   url.searchParams.set("code_challenge_method", "S256");

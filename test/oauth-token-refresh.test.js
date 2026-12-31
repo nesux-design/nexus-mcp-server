@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { getOAuthAccessToken } from "../src/oauth/token-refresh.js";
+import {
+  getOAuthAccessToken,
+  isTokenRefreshDue,
+  refreshDueOAuthTokensInBackground
+} from "../src/oauth/token-refresh.js";
 import { loadTokens, saveTokens } from "../src/oauth/store.js";
 
 const ENCRYPTION_SECRET = "test-token-encryption-secret";
@@ -78,6 +82,66 @@ test("expired credentials without a refresh token fail closed", async () => {
   const env = Object.assign(memoryKv(), { NEXUS_TOKEN_ENCRYPTION_SECRET: ENCRYPTION_SECRET });
   await saveTokens(env, "notion", { access_token: "expired", expires_at: Date.now() - 1 }, "alice", ENCRYPTION_SECRET);
   assert.equal(await getOAuthAccessToken(env, "notion", "alice"), null);
+});
+
+test("OAuth tokens refresh proactively before expiry when requested by the background connector check", async () => {
+  const env = Object.assign(memoryKv(), { NEXUS_TOKEN_ENCRYPTION_SECRET: ENCRYPTION_SECRET });
+  await saveTokens(env, "notion", {
+    access_token: "near-expiry",
+    refresh_token: "refresh-near-expiry",
+    expires_at: Date.now() + 5 * 60 * 1000,
+    token_endpoint: "https://provider.test/token",
+  }, "alice", ENCRYPTION_SECRET);
+  const originalFetch = globalThis.fetch;
+  let refreshCount = 0;
+  globalThis.fetch = async () => {
+    refreshCount++;
+    return Response.json({ access_token: "fresh-before-expiry", refresh_token: "rotated", expires_in: 3600 });
+  };
+  try {
+    assert.equal(isTokenRefreshDue({ refresh_token: "r", expires_at: 5_000 }, 0, 10_000), true);
+    assert.equal(isTokenRefreshDue({ refresh_token: "r", expires_at: 20_000 }, 0, 10_000), false);
+    assert.equal(isTokenRefreshDue({ expires_at: 5_000 }, 0, 10_000), false);
+    assert.equal(await getOAuthAccessToken(env, "notion", "alice", { refreshAheadMs: 10 * 60 * 1000 }), "fresh-before-expiry");
+    assert.equal(refreshCount, 1);
+    assert.equal((await loadTokens(env, "notion", "alice", ENCRYPTION_SECRET)).refresh_token, "rotated");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("background connector refresh schedules only due OAuth providers and does not block the caller", async () => {
+  const env = Object.assign(memoryKv(), { NEXUS_TOKEN_ENCRYPTION_SECRET: ENCRYPTION_SECRET });
+  for (const provider of ["notion", "linear"]) {
+    await saveTokens(env, provider, {
+      access_token: `old-${provider}`,
+      refresh_token: `refresh-${provider}`,
+      expires_at: Date.now() + 2 * 60 * 1000,
+      token_endpoint: "https://provider.test/token",
+    }, "alice", ENCRYPTION_SECRET);
+  }
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (_url, options) => {
+    const body = new URLSearchParams(options.body);
+    calls.push(body.get("refresh_token"));
+    return Response.json({ access_token: `new-${body.get("refresh_token")}`, expires_in: 3600 });
+  };
+  const background = [];
+  try {
+    const scheduled = refreshDueOAuthTokensInBackground(env, "alice", [
+      { id: "notion", refreshPending: true },
+      { id: "linear", refreshPending: true },
+      { id: "telegram", refreshPending: true },
+      { id: "github", refreshPending: false },
+    ], { waitUntil: (promise) => background.push(promise) });
+    assert.equal(scheduled, 2);
+    assert.equal(background.length, 1);
+    await Promise.all(background);
+    assert.deepEqual(calls.sort(), ["refresh-linear", "refresh-notion"]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
 test("Durable Object token records keep the existing one-year encrypted retention", async () => {

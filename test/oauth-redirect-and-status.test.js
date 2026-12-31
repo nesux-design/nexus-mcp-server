@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { sanitizeReturnTo, handleOAuth } from "../src/oauth/routes.js";
+import { authorizationUrl } from "../src/oauth/oauth2.js";
+import { buildUpstreamAuthorizationUrl } from "../src/oauth/upstream-mcp-oauth.js";
 import { parseAuthBody } from "../src/mcp/custom-connectors.js";
 import { publicConnectorList } from "../config/connectors.js";
 
@@ -53,6 +55,34 @@ test("publicConnectorList enriches ChatGPT-style catalog metadata", () => {
   const vercel = list.find((c) => c.id === "vercel");
   assert.equal(vercel.providerApprovedOnly, true);
   assert.equal(vercel.authReady, false);
+});
+
+test("Google OAuth requests offline access and consent so eligible accounts receive refresh tokens", () => {
+  for (const provider of ["googleDrive", "googleCalendar"]) {
+    const request = new Request("https://nexus.example/oauth/start");
+    const url = authorizationUrl(request, {
+      GOOGLE_MCP_CLIENT_ID: "google-client",
+      GOOGLE_MCP_CLIENT_SECRET: "google-secret"
+    }, provider, "state");
+    assert.equal(url.searchParams.get("access_type"), "offline", provider);
+    assert.equal(url.searchParams.get("prompt"), "consent", provider);
+  }
+});
+
+test("Google-hosted upstream MCP OAuth requests offline access for refresh-token support", async () => {
+  const url = await buildUpstreamAuthorizationUrl({
+    discovery: {
+      authorizationEndpoint: "https://accounts.google.com/o/oauth2/v2/auth",
+      resource: "https://gmailmcp.googleapis.com/mcp/v1",
+      scopes: ["email"]
+    },
+    clientId: "google-client",
+    redirectUri: "https://nexus.example/callback",
+    state: "state",
+    codeChallenge: "challenge"
+  });
+  assert.equal(url.searchParams.get("access_type"), "offline");
+  assert.equal(url.searchParams.get("prompt"), "consent");
 });
 
 test("handleOAuth callback redirects browsers back to Nexus app on missing params", async () => {

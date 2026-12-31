@@ -63,6 +63,10 @@ export function authorizationUrl(request, env, provider, state, codeChallenge) {
     url.searchParams.set("audience", "api.atlassian.com");
     url.searchParams.set("prompt", "consent");
   }
+  if (["googleDrive", "googleCalendar"].includes(provider)) {
+    url.searchParams.set("access_type", "offline");
+    url.searchParams.set("prompt", "consent");
+  }
   if (provider === "twitter") {
     url.searchParams.set("force_login", "false");
   }
