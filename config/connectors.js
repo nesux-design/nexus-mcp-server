@@ -227,13 +227,14 @@ export const CONNECTORS = {
   },
   firecrawl: {
     name: "Firecrawl MCP",
-    auth: "api-key",
+    auth: "upstream-oauth",
     mcp: true,
-    mcpUrl: "https://mcp.firecrawl.dev/v2/mcp",
+    mcpUrl: "https://mcp.firecrawl.dev/v2/mcp-oauth",
+    apiKeyMcpUrl: "https://mcp.firecrawl.dev/v2/mcp",
     env: { apiKey: "FIRECRAWL_API_KEY" },
     userApiKeyHeader: "Authorization",
     userApiKeyPrefix: "Bearer ",
-    note: "Official Firecrawl hosted MCP for scraping, crawling, mapping, search, and structured extraction."
+    note: "Official hosted MCP supports Firecrawl account OAuth or an API key for scraping, crawling, search, and extraction."
   },
   twentyFirst: {
     name: "21st.dev MCP",
@@ -355,7 +356,7 @@ const CONNECTOR_META = {
   tinyfish: { shortName: "TinyFish", category: "search", featured: true, description: "Web extraction, search & autonomous browser agent" },
   tinyfishApi: { shortName: "TinyFish API", category: "search", featured: false, description: "Direct API-key web fetch & search (no OAuth)" },
   perplexity: { shortName: "Perplexity", category: "search", featured: true, description: "Live search, citations, page context, research and reasoning" },
-  firecrawl: { shortName: "Firecrawl", category: "search", featured: true, description: "Crawl, scrape, map, search & extract structured web content" },
+  firecrawl: { shortName: "Firecrawl", category: "search", featured: true, description: "Connect with Firecrawl OAuth or an API key for crawl, scrape, map, search & extract" },
   twentyFirst: { shortName: "21st.dev", category: "design", featured: true, description: "Find real UI components, build canvases and check interfaces" },
   twitter: { shortName: "X (Twitter)", category: "communication", featured: false, description: "Posts, bookmarks, profiles & timeline search" },
   zoom: { shortName: "Zoom", category: "communication", featured: false, description: "Meetings, recordings, transcripts & docs" },

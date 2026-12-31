@@ -54,8 +54,11 @@ test("OAuth callbacks and bridge env declarations are well-formed", () => {
   assert.equal(CONNECTORS.atlassian.auth, "upstream-oauth");
   assert.equal(CONNECTORS.perplexity.mcpUrl, "https://api.perplexity.ai/mcp");
   assert.equal(CONNECTORS.perplexity.auth, "api-key");
-  assert.equal(CONNECTORS.firecrawl.mcpUrl, "https://mcp.firecrawl.dev/v2/mcp");
+  assert.equal(CONNECTORS.firecrawl.auth, "upstream-oauth");
+  assert.equal(CONNECTORS.firecrawl.mcpUrl, "https://mcp.firecrawl.dev/v2/mcp-oauth");
+  assert.equal(CONNECTORS.firecrawl.apiKeyMcpUrl, "https://mcp.firecrawl.dev/v2/mcp");
   assert.equal(CONNECTORS.twentyFirst.mcpUrl, "https://21st.dev/api/mcp");
+  assert.equal(CONNECTORS.twentyFirst.auth, "upstream-oauth");
   const atlassianPublic = publicConnectorList().find((c) => c.id === "atlassian");
   assert.equal(atlassianPublic?.callback, "/oauth/atlassian/callback");
   assert.equal(CONNECTORS.telegram.bridgeUrlEnv, "NEXUS_TELEGRAM_MCP_URL");

@@ -18,6 +18,9 @@ Users see the **real provider consent page** (Read only / Full access / Custom) 
 | **Atlassian** | `https://mcp.atlassian.com/v1/mcp` | Official Atlassian OAuth |
 | **Airtable** | `https://mcp.airtable.com/mcp` | Official Airtable OAuth |
 | **Google Developer Knowledge** | `https://developerknowledge.googleapis.com/mcp` | API key (server-side) |
+| **Perplexity** | `https://api.perplexity.ai/mcp` | Perplexity API key (no account OAuth on the hosted MCP) |
+| **Firecrawl** | `https://mcp.firecrawl.dev/v2/mcp-oauth` | Firecrawl account OAuth; API-key alternative at `/v2/mcp` |
+| **21st.dev** | `https://21st.dev/api/mcp` | 21st.dev account OAuth or API key |
 
 Local wrappers exist **only** as fallback for providers that do not yet publish an official remote MCP (currently Sentry & generic Google).
 

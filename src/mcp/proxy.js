@@ -64,8 +64,8 @@ export function invalidateToolsCache(userId, provider) {
   if (userId && provider) toolsMemoryCache.delete(toolsCacheKey(userId, provider));
 }
 
-function projectScopedUrl(connector, env, requestUrl) {
-  const base = new URL(connector.mcpUrl);
+function projectScopedUrl(connector, env, requestUrl, useApiKeyEndpoint = false) {
+  const base = new URL(useApiKeyEndpoint && connector.apiKeyMcpUrl ? connector.apiKeyMcpUrl : connector.mcpUrl);
   if (connector.projectRefEnv && env[connector.projectRefEnv]) base.searchParams.set("project_ref", env[connector.projectRefEnv]);
   const requestedReadOnly = new URL(requestUrl).searchParams.get("read_only");
   if (requestedReadOnly === "true" && connector.readOnlySupported) base.searchParams.set("read_only", "true");
@@ -114,26 +114,21 @@ function oauthRequired(provider, connector) {
 
 function buildUpstreamHeaders(request, connector, env, provider, accessToken, extraHeaders = null, userApiKey = null) {
   const headers = filteredHeaders(request);
+  const serverApiKey = connector.env?.apiKey && !["tinyfish", "youcom"].includes(provider)
+    ? env[connector.env.apiKey]
+    : null;
+  const apiKey = userApiKey || serverApiKey;
 
-  if (connector.auth === "api-key") {
-    const serverApiKey = connector.env?.apiKey ? env[connector.env.apiKey] : null;
-    const apiKey = userApiKey || serverApiKey;
+  if (connector.auth === "api-key" || (connector.env?.apiKey && apiKey)) {
     if (apiKey) {
       const headerName = connector.userApiKeyHeader || "Authorization";
       const prefix = connector.userApiKeyPrefix || "";
       headers.set(headerName, `${prefix}${apiKey}`);
-    } else if (provider !== "tinyfishApi") {
+    } else if (connector.auth === "api-key" && provider !== "tinyfishApi") {
       return null;
     }
   } else if (provider === "googleDeveloperKnowledge") {
-    const apiKey = env.DEVELOPERKNOWLEDGE_API_KEY;
-    if (!apiKey) throw new Error("Google Developer Knowledge API key is not configured");
-    headers.set("x-goog-api-key", apiKey);
-  } else if (provider === "twentyFirst" && (userApiKey || env[connector.env.apiKey])) {
-    const apiKey = userApiKey || env[connector.env.apiKey];
-    const headerName = connector.userApiKeyHeader || "Authorization";
-    const prefix = connector.userApiKeyPrefix || "";
-    headers.set(headerName, `${prefix}${apiKey}`);
+    throw new Error("Google Developer Knowledge API key is not configured");
   } else if (provider === "youcom" && env.YOU_API_KEY) {
     headers.set("authorization", `Bearer ${env.YOU_API_KEY}`);
   } else if (connector.auth === "upstream-oauth" || connector.auth === "oauth2") {
@@ -190,8 +185,6 @@ async function fetchUpstreamMcp(
     };
   }
 
-  const target = projectScopedUrl(connector, env, request.url);
-
   let userApiKey = null;
   if ((connector.auth === "api-key" || connector.env?.apiKey) && userId) {
     const secret = env.NEXUS_TOKEN_ENCRYPTION_SECRET || env.NEXUS_INTERNAL_AUTH_SECRET;
@@ -201,12 +194,16 @@ async function fetchUpstreamMcp(
     }
   }
 
+  const serverApiKey = connector.env?.apiKey && !["tinyfish", "youcom"].includes(provider)
+    ? env[connector.env.apiKey]
+    : null;
+  const hasConnectorApiKey = Boolean(userApiKey || serverApiKey);
+  const target = projectScopedUrl(connector, env, request.url, hasConnectorApiKey);
   const hasProviderApiKey = provider === "youcom" && Boolean(env.YOU_API_KEY);
-  const needsOauth = !hasProviderApiKey && (connector.auth === "oauth2" || connector.auth === "upstream-oauth");
+  const needsOauth = !hasProviderApiKey && !hasConnectorApiKey && (connector.auth === "oauth2" || connector.auth === "upstream-oauth");
   let accessToken = needsOauth ? await getOAuthAccessToken(env, provider, userId) : null;
 
   if (connector.auth === "api-key") {
-    const serverApiKey = connector.env?.apiKey ? env[connector.env.apiKey] : null;
     if (!userApiKey && !serverApiKey) {
       return {
         response: Response.json({
