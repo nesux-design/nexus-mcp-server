@@ -214,6 +214,14 @@ export const CONNECTORS = {
     env: { apiKey: "TINYFISH_API_KEY" },
     note: "Direct API-key TinyFish MCP (no OAuth). Uses TINYFISH_API_KEY (X-API-Key) against api.search.tinyfish.ai, api.fetch.tinyfish.ai, and agent.tinyfish.ai/v1/automation/run."
   },
+  firecrawl: {
+    name: "Firecrawl MCP",
+    auth: "api-key",
+    mcp: true,
+    mcpUrl: "https://mcp.firecrawl.dev/v2/mcp",
+    env: { apiKey: "FIRECRAWL_API_KEY" },
+    note: "Official Firecrawl hosted MCP for scraping, crawling, mapping, search, and structured extraction."
+  },
 
   twitter: {
     name: "X (Twitter) MCP",
@@ -324,6 +332,7 @@ const CONNECTOR_META = {
   youcom: { shortName: "You.com", category: "search", featured: true, description: "Live AI web search, citations & news research" },
   tinyfish: { shortName: "TinyFish", category: "search", featured: true, description: "Web extraction, search & autonomous browser agent" },
   tinyfishApi: { shortName: "TinyFish API", category: "search", featured: false, description: "Direct API-key web fetch & search (no OAuth)" },
+  firecrawl: { shortName: "Firecrawl", category: "search", featured: true, description: "Crawl, scrape, map, search & extract structured web content" },
   twitter: { shortName: "X (Twitter)", category: "communication", featured: false, description: "Posts, bookmarks, profiles & timeline search" },
   zoom: { shortName: "Zoom", category: "communication", featured: false, description: "Meetings, recordings, transcripts & docs" },
   salesforce: { shortName: "Salesforce", category: "crm", featured: false, description: "CRM objects, leads, accounts & reports" },
