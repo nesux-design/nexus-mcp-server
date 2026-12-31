@@ -40,7 +40,7 @@ test("every advertised MCP connector has either a local adapter or an upstream H
 });
 
 test("core remote vs local/bridge MCP classifications stay consistent", () => {
-  for (const id of ["cloudflare", "vercel", "netlify", "atlassian", "googleDeveloperKnowledge", "airtable", "supabase", "sentry", "github", "notion", "linear", "figma", "slack"]) {
+  for (const id of ["cloudflare", "vercel", "netlify", "atlassian", "googleDeveloperKnowledge", "airtable", "supabase", "sentry", "github", "notion", "linear", "figma", "slack", "perplexity", "firecrawl", "twentyFirst"]) {
     assert.equal(typeof CONNECTORS[id]?.mcpUrl, "string", `${id} should advertise remote mcpUrl`);
     assert.match(CONNECTORS[id].mcpUrl, /^https:\/\//);
   }
@@ -52,6 +52,10 @@ test("core remote vs local/bridge MCP classifications stay consistent", () => {
 test("OAuth callbacks and bridge env declarations are well-formed", () => {
   assert.equal(CONNECTORS.atlassian.mcpUrl, "https://mcp.atlassian.com/v2/mcp");
   assert.equal(CONNECTORS.atlassian.auth, "upstream-oauth");
+  assert.equal(CONNECTORS.perplexity.mcpUrl, "https://api.perplexity.ai/mcp");
+  assert.equal(CONNECTORS.perplexity.auth, "api-key");
+  assert.equal(CONNECTORS.firecrawl.mcpUrl, "https://mcp.firecrawl.dev/v2/mcp");
+  assert.equal(CONNECTORS.twentyFirst.mcpUrl, "https://21st.dev/api/mcp");
   const atlassianPublic = publicConnectorList().find((c) => c.id === "atlassian");
   assert.equal(atlassianPublic?.callback, "/oauth/atlassian/callback");
   assert.equal(CONNECTORS.telegram.bridgeUrlEnv, "NEXUS_TELEGRAM_MCP_URL");

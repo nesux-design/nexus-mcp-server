@@ -33,7 +33,8 @@ export const CONNECTORS = {
     auth: "api-key",
     mcp: true,
     mcpUrl: "https://developerknowledge.googleapis.com/mcp",
-    env: { apiKey: "DEVELOPERKNOWLEDGE_API_KEY" }
+    env: { apiKey: "DEVELOPERKNOWLEDGE_API_KEY" },
+    userApiKeyHeader: "x-goog-api-key"
   },
   googleDrive: {
     name: "Google Drive MCP",
@@ -214,13 +215,34 @@ export const CONNECTORS = {
     env: { apiKey: "TINYFISH_API_KEY" },
     note: "Direct API-key TinyFish MCP (no OAuth). Uses TINYFISH_API_KEY (X-API-Key) against api.search.tinyfish.ai, api.fetch.tinyfish.ai, and agent.tinyfish.ai/v1/automation/run."
   },
+  perplexity: {
+    name: "Perplexity MCP",
+    auth: "api-key",
+    mcp: true,
+    mcpUrl: "https://api.perplexity.ai/mcp",
+    env: { apiKey: "PERPLEXITY_API_KEY" },
+    userApiKeyHeader: "Authorization",
+    userApiKeyPrefix: "Bearer ",
+    note: "Official Perplexity hosted MCP: real-time search, citations, page context, research and reasoning."
+  },
   firecrawl: {
     name: "Firecrawl MCP",
     auth: "api-key",
     mcp: true,
     mcpUrl: "https://mcp.firecrawl.dev/v2/mcp",
     env: { apiKey: "FIRECRAWL_API_KEY" },
+    userApiKeyHeader: "Authorization",
+    userApiKeyPrefix: "Bearer ",
     note: "Official Firecrawl hosted MCP for scraping, crawling, mapping, search, and structured extraction."
+  },
+  twentyFirst: {
+    name: "21st.dev MCP",
+    auth: "upstream-oauth",
+    mcp: true,
+    mcpUrl: "https://21st.dev/api/mcp",
+    env: { apiKey: "TWENTY_FIRST_API_KEY" },
+    userApiKeyHeader: "x-api-key",
+    note: "Official 21st.dev MCP for UI inspiration, component discovery, canvases, design review and publishing."
   },
 
   twitter: {
@@ -332,7 +354,9 @@ const CONNECTOR_META = {
   youcom: { shortName: "You.com", category: "search", featured: true, description: "Live AI web search, citations & news research" },
   tinyfish: { shortName: "TinyFish", category: "search", featured: true, description: "Web extraction, search & autonomous browser agent" },
   tinyfishApi: { shortName: "TinyFish API", category: "search", featured: false, description: "Direct API-key web fetch & search (no OAuth)" },
+  perplexity: { shortName: "Perplexity", category: "search", featured: true, description: "Live search, citations, page context, research and reasoning" },
   firecrawl: { shortName: "Firecrawl", category: "search", featured: true, description: "Crawl, scrape, map, search & extract structured web content" },
+  twentyFirst: { shortName: "21st.dev", category: "design", featured: true, description: "Find real UI components, build canvases and check interfaces" },
   twitter: { shortName: "X (Twitter)", category: "communication", featured: false, description: "Posts, bookmarks, profiles & timeline search" },
   zoom: { shortName: "Zoom", category: "communication", featured: false, description: "Meetings, recordings, transcripts & docs" },
   salesforce: { shortName: "Salesforce", category: "crm", featured: false, description: "CRM objects, leads, accounts & reports" },

@@ -112,13 +112,28 @@ function oauthRequired(provider, connector) {
   );
 }
 
-function buildUpstreamHeaders(request, connector, env, provider, accessToken, extraHeaders = null) {
+function buildUpstreamHeaders(request, connector, env, provider, accessToken, extraHeaders = null, userApiKey = null) {
   const headers = filteredHeaders(request);
 
-  if (provider === "googleDeveloperKnowledge") {
+  if (connector.auth === "api-key") {
+    const serverApiKey = connector.env?.apiKey ? env[connector.env.apiKey] : null;
+    const apiKey = userApiKey || serverApiKey;
+    if (apiKey) {
+      const headerName = connector.userApiKeyHeader || "Authorization";
+      const prefix = connector.userApiKeyPrefix || "";
+      headers.set(headerName, `${prefix}${apiKey}`);
+    } else if (provider !== "tinyfishApi") {
+      return null;
+    }
+  } else if (provider === "googleDeveloperKnowledge") {
     const apiKey = env.DEVELOPERKNOWLEDGE_API_KEY;
     if (!apiKey) throw new Error("Google Developer Knowledge API key is not configured");
     headers.set("x-goog-api-key", apiKey);
+  } else if (provider === "twentyFirst" && (userApiKey || env[connector.env.apiKey])) {
+    const apiKey = userApiKey || env[connector.env.apiKey];
+    const headerName = connector.userApiKeyHeader || "Authorization";
+    const prefix = connector.userApiKeyPrefix || "";
+    headers.set(headerName, `${prefix}${apiKey}`);
   } else if (provider === "youcom" && env.YOU_API_KEY) {
     headers.set("authorization", `Bearer ${env.YOU_API_KEY}`);
   } else if (connector.auth === "upstream-oauth" || connector.auth === "oauth2") {
@@ -177,11 +192,35 @@ async function fetchUpstreamMcp(
 
   const target = projectScopedUrl(connector, env, request.url);
 
+  let userApiKey = null;
+  if ((connector.auth === "api-key" || connector.env?.apiKey) && userId) {
+    const secret = env.NEXUS_TOKEN_ENCRYPTION_SECRET || env.NEXUS_INTERNAL_AUTH_SECRET;
+    if (secret && env?.TOKENS_KV) {
+      const credential = await loadTokens(env, `connector-creds:${provider}`, userId, secret).catch(() => null);
+      userApiKey = typeof credential?.apiKey === "string" ? credential.apiKey : null;
+    }
+  }
+
   const hasProviderApiKey = provider === "youcom" && Boolean(env.YOU_API_KEY);
   const needsOauth = !hasProviderApiKey && (connector.auth === "oauth2" || connector.auth === "upstream-oauth");
   let accessToken = needsOauth ? await getOAuthAccessToken(env, provider, userId) : null;
 
-  const headers = buildUpstreamHeaders(request, connector, env, provider, accessToken, extraHeaders);
+  if (connector.auth === "api-key") {
+    const serverApiKey = connector.env?.apiKey ? env[connector.env.apiKey] : null;
+    if (!userApiKey && !serverApiKey) {
+      return {
+        response: Response.json({
+          error: "provider_api_key_required",
+          provider,
+          message: `Add the ${provider} API key in NEXUS Apps & Connectors.`,
+          upstreamMcp: connector.mcpUrl
+        }, { status: 401, headers: { "cache-control": "no-store" } }),
+        userId
+      };
+    }
+  }
+
+  const headers = buildUpstreamHeaders(request, connector, env, provider, accessToken, extraHeaders, userApiKey);
   if (!headers) return { response: oauthRequired(provider, connector), userId };
 
   if (contentType) headers.set("content-type", contentType);
@@ -213,7 +252,7 @@ async function fetchUpstreamMcp(
     if (needsOauth && response.status === 401) {
       const renewed = await getOAuthAccessToken(env, provider, userId, { forceRefresh: true });
       if (renewed && renewed !== accessToken) {
-        const hdrs2 = buildUpstreamHeaders(request, connector, env, provider, renewed, extraHeaders);
+        const hdrs2 = buildUpstreamHeaders(request, connector, env, provider, renewed, extraHeaders, userApiKey);
         if (hdrs2) {
           if (contentType) hdrs2.set("content-type", contentType);
           response = await doFetch(hdrs2);

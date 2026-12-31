@@ -1,5 +1,5 @@
 import { CONNECTORS, publicConnectorList } from "./config/connectors.js";
-import { loadTokens, deleteTokens } from "./src/oauth/store.js";
+import { loadTokens, saveTokens, deleteTokens } from "./src/oauth/store.js";
 import {
   getOAuthAccessToken,
   isTokenRefreshDue,
@@ -53,11 +53,16 @@ async function resolveConnectorState(env, userId, item) {
     (needsOAuthToken && userId && secret) ? loadTokens(env, item.id, userId, secret).catch(() => null) : null,
     userId ? readLastOAuthError(env, userId, item.id) : null
   ]);
+  let hasUserApiKey = false;
+  if ((cfg.auth === "api-key" || cfg.env?.apiKey) && userId && secret && env?.TOKENS_KV) {
+    const credential = await loadTokens(env, `connector-creds:${item.id}`, userId, secret).catch(() => null);
+    hasUserApiKey = Boolean(credential?.apiKey);
+  }
   const hasOAuth = Boolean(tok?.access_token);
   const expired = Boolean(tok?.expires_at && Number(tok.expires_at) <= Date.now() && !tok?.refresh_token);
   const refreshPending = isTokenRefreshDue(tok, Date.now(), 10 * 60 * 1000);
-  const connected = (hasOAuth && !expired) || hasApiKey;
-  const connectionSource = (hasOAuth && !expired) ? "oauth" : (hasApiKey ? "api_key" : null);
+  const connected = (hasOAuth && !expired) || hasApiKey || hasUserApiKey;
+  const connectionSource = (hasOAuth && !expired) ? "oauth" : ((hasApiKey || hasUserApiKey) ? "api_key" : null);
   return {
     ...item,
     connected,
@@ -200,8 +205,32 @@ export default {
         }
         const id = disconnectMatch[1];
         await deleteTokens(env, id, userId).catch(() => {});
+        await deleteTokens(env, `connector-creds:${id}`, userId).catch(() => {});
         if (env?.TOKENS_KV) await env.TOKENS_KV.delete(`${ERR_PREFIX}${userId}:${id}`).catch(() => {});
         return Response.json({ ok: true, id, disconnected: true }, { headers: jsonHeaders(requestId) });
+      }
+
+      const credentialMatch = pathname.match(/^\/connectors\/([a-zA-Z0-9_:-]+)\/credentials$/);
+      if (credentialMatch && request.method === "POST") {
+        const userId = await requireInternalUser(request, env);
+        if (!userId) return Response.json({ error: "Unauthorized" }, { status: 401, headers: jsonHeaders(requestId) });
+        const id = credentialMatch[1];
+        const cfg = CONNECTORS[id];
+        if (!cfg || cfg.auth !== "api-key" && cfg.auth !== "upstream-oauth") {
+          return Response.json({ error: "This connector does not accept a user API key" }, { status: 400, headers: jsonHeaders(requestId) });
+        }
+        let body;
+        try { body = await request.json(); }
+        catch { return Response.json({ error: "Invalid JSON" }, { status: 400, headers: jsonHeaders(requestId) }); }
+        const apiKey = String(body?.apiKey || body?.value || body?.credential?.apiKey || "").trim();
+        if (!apiKey || /[\r\n\0]/.test(apiKey)) {
+          return Response.json({ error: "A valid API key is required" }, { status: 400, headers: jsonHeaders(requestId) });
+        }
+        const secret = env.NEXUS_TOKEN_ENCRYPTION_SECRET || env.NEXUS_INTERNAL_AUTH_SECRET;
+        if (!secret) return Response.json({ error: "Credential encryption is not configured" }, { status: 503, headers: jsonHeaders(requestId) });
+        await saveTokens(env, `connector-creds:${id}`, { apiKey }, userId, secret);
+        await env.TOKENS_KV?.delete(`${ERR_PREFIX}${userId}:${id}`).catch?.(() => {});
+        return Response.json({ ok: true, id, connected: true, connectionSource: "api_key" }, { headers: jsonHeaders(requestId) });
       }
 
       const statusMatch = pathname.match(/^\/connectors\/([a-zA-Z0-9_:-]+)\/status$/);
