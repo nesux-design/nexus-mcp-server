@@ -231,6 +231,12 @@ export async function startUpstreamMcpOAuth(request, env, provider, userId, mcpA
         throw e;
       }
     }
+  } else if (discovery.cimdSupported) {
+    registration = {
+      clientId: new URL("/.well-known/mcp-client.json", request.url).toString(),
+      clientSecret: null,
+      tokenEndpointAuthMethod: "none",
+    };
   } else if (connector.env?.clientId && env[connector.env.clientId]) {
     registration = {
       clientId: env[connector.env.clientId],
@@ -348,6 +354,13 @@ export async function handleOAuth(request, env, path) {
         },
         { status: 409, headers: securityHeaders() }
       );
+    }
+
+    if (connector.auth === "open") {
+      if (prefersJson(request)) {
+        return Response.json({ ok: true, provider, connected: true, mode: "open", message: `${connector.name} requires no login and is ready to use.` }, { headers: securityHeaders() });
+      }
+      return buildReturnRedirect(returnTo, { mcp_connected: provider });
     }
 
     if (connector.local) {

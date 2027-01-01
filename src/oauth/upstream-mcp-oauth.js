@@ -139,7 +139,23 @@ async function discoverUpstreamOAuth(resourceMetadataUrl, expectedResource) {
       if (probe.status >= 300 && probe.status < 400) {
         // Do not follow redirects during discovery; fall through to well-known metadata candidates.
       } else {
-        const wwwUrl = extractResourceMetadataUrlFromWwwAuth(probe.headers.get("www-authenticate"));
+        let wwwUrl = extractResourceMetadataUrlFromWwwAuth(probe.headers.get("www-authenticate"));
+        if (!wwwUrl && (probe.status === 405 || probe.status === 400 || probe.status === 401 || probe.status === 404)) {
+          try {
+            const postProbe = await fetch(expectedResource, {
+              method: "POST",
+              redirect: "manual",
+              signal: AbortSignal.timeout(10000),
+              headers: {
+                "user-agent": "NEXUS-MCP-Gateway/1.0",
+                "content-type": "application/json",
+                accept: "application/json, text/event-stream",
+              },
+              body: JSON.stringify({ jsonrpc: "2.0", id: "probe", method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "nexus-mcp-server", version: "0.12.1" } } }),
+            });
+            wwwUrl = extractResourceMetadataUrlFromWwwAuth(postProbe.headers.get("www-authenticate"));
+          } catch {}
+        }
         if (wwwUrl) {
           candidates = [wwwUrl, ...candidates.filter((c) => c !== wwwUrl)];
         } else if (probe.ok) {
@@ -196,6 +212,7 @@ async function discoverUpstreamOAuth(resourceMetadataUrl, expectedResource) {
     throw new Error("OAuth registration endpoint must use public HTTPS");
   }
   const dcrSupported = Boolean(registrationEndpoint);
+  const cimdSupported = Boolean(metadata.client_id_metadata_document_supported);
   return {
     resource,
     authorizationServer,
@@ -203,6 +220,7 @@ async function discoverUpstreamOAuth(resourceMetadataUrl, expectedResource) {
     tokenEndpoint: metadata.token_endpoint,
     registrationEndpoint,
     dcrSupported,
+    cimdSupported,
     scopes: Array.isArray(metadata.scopes_supported)
       ? metadata.scopes_supported
       : (Array.isArray(protectedResource.scopes_supported) ? protectedResource.scopes_supported : []),

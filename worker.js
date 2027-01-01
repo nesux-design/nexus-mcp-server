@@ -156,9 +156,13 @@ export default {
       // MCP 2026-07-28 public Client ID Metadata Document (CIMD)
       if (pathname === "/.well-known/mcp-client.json" && request.method === "GET") {
         const origin = url.origin;
+        const builtinCallbacks = Object.entries(CONNECTORS)
+          .filter(([, c]) => c.mcp && c.mcpUrl && c.auth === "upstream-oauth")
+          .map(([id, c]) => `${origin}${c.callback || `/oauth/${id}/callback`}`);
         const doc = buildClientIdMetadataDocument(origin, [
           `${origin}/oauth/custom/callback`,
           `${origin}/oauth/callback`,
+          ...builtinCallbacks,
         ]);
         return Response.json(doc, {
           status: 200,
