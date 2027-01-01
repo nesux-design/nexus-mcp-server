@@ -53,8 +53,12 @@ test("publicConnectorList enriches ChatGPT-style catalog metadata", () => {
   assert.equal(you.hasServerApiKey, true);
 
   const vercel = list.find((c) => c.id === "vercel");
-  assert.equal(vercel.providerApprovedOnly, true);
-  assert.equal(vercel.authReady, false);
+  assert.equal(vercel.providerApprovedOnly, false);
+  assert.equal(vercel.authReady, true);
+
+  const intercom = list.find((c) => c.id === "intercom");
+  assert.equal(intercom.providerApprovedOnly, true);
+  assert.equal(intercom.authReady, false);
 });
 
 test("Google OAuth requests offline access and consent so eligible accounts receive refresh tokens", () => {
