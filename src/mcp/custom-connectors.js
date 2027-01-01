@@ -3,7 +3,7 @@ import { loadTokens, saveTokens, deleteTokens } from "../oauth/store.js";
 import { validatePublicHttpsUrl } from "./url-validation.js";
 
 /**
- * User-defined custom remote MCP connectors (Claude / Grok style).
+ * User-defined custom remote MCP connectors (Streamable HTTP + OAuth / API Key / Open).
  * Store: TOKENS_KV key custom-mcp-list:{userId}
  * Custom API credentials are encrypted in TOKENS_KV through the shared OAuth store.
  * Legacy plaintext records are migrated on first successful read.
@@ -126,6 +126,7 @@ function publicConnector(c, status = null) {
     hasCredentials,
     oauthReady,
     connected: Boolean(hasOAuthToken || hasCredentials),
+    usable: Boolean(hasOAuthToken || hasCredentials || c.authMode === "none" || c.authMode === "unknown"),
     connectionSource,
     lastError: status?.lastError || null,
     oauthStartPath: c.authMode === "oauth" ? `/oauth/custom/${c.id}/start` : null,

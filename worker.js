@@ -61,8 +61,9 @@ async function resolveConnectorState(env, userId, item) {
   const hasOAuth = Boolean(tok?.access_token);
   const expired = Boolean(tok?.expires_at && Number(tok.expires_at) <= Date.now() && !tok?.refresh_token);
   const refreshPending = isTokenRefreshDue(tok, Date.now(), 10 * 60 * 1000);
-  const connected = (hasOAuth && !expired) || hasApiKey || hasUserApiKey;
-  const connectionSource = (hasOAuth && !expired) ? "oauth" : ((hasApiKey || hasUserApiKey) ? "api_key" : null);
+  const isOpen = cfg.auth === "open";
+  const connected = isOpen || (hasOAuth && !expired) || hasApiKey || hasUserApiKey;
+  const connectionSource = isOpen ? "open" : ((hasOAuth && !expired) ? "oauth" : ((hasApiKey || hasUserApiKey) ? "api_key" : null));
   return {
     ...item,
     connected,

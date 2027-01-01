@@ -253,6 +253,51 @@ export const CONNECTORS = {
     env: {},
     note: "Official Higgsfield hosted MCP supports OAuth browser sign-in."
   },
+  context7: {
+    name: "Context7 Docs MCP",
+    auth: "upstream-oauth",
+    mcp: true,
+    mcpUrl: "https://mcp.context7.com/mcp/oauth",
+    apiKeyMcpUrl: "https://mcp.context7.com/mcp",
+    env: { apiKey: "CONTEXT7_API_KEY" },
+    userApiKeyHeader: "Authorization",
+    userApiKeyPrefix: "Bearer ",
+    note: "Official Upstash Context7 MCP for up-to-date library & framework documentation. Supports OAuth or API key."
+  },
+  deepwiki: {
+    name: "DeepWiki MCP",
+    auth: "open",
+    mcp: true,
+    mcpUrl: "https://mcp.deepwiki.com/mcp",
+    env: {},
+    note: "Official Cognition DeepWiki hosted MCP for public GitHub repo architecture, docs, and Q&A (zero auth)."
+  },
+  exa: {
+    name: "Exa Search MCP",
+    auth: "upstream-oauth",
+    mcp: true,
+    mcpUrl: "https://mcp.exa.ai/mcp?login",
+    apiKeyMcpUrl: "https://mcp.exa.ai/mcp",
+    env: { apiKey: "EXA_API_KEY" },
+    userApiKeyHeader: "x-api-key",
+    note: "Official Exa hosted MCP for neural web search, page fetch, and research agent. Supports OAuth or API key."
+  },
+  huggingface: {
+    name: "Hugging Face MCP",
+    auth: "upstream-oauth",
+    mcp: true,
+    mcpUrl: "https://huggingface.co/mcp?login",
+    env: {},
+    note: "Official Hugging Face Hub MCP for models, datasets, papers, docs, and Spaces via OAuth."
+  },
+  cloudflareDocs: {
+    name: "Cloudflare Docs MCP",
+    auth: "open",
+    mcp: true,
+    mcpUrl: "https://docs.mcp.cloudflare.com/mcp",
+    env: {},
+    note: "Official Cloudflare Documentation MCP (zero auth)."
+  },
 
   twitter: {
     name: "X (Twitter) MCP",
@@ -367,6 +412,11 @@ const CONNECTOR_META = {
   firecrawl: { shortName: "Firecrawl", category: "search", featured: true, description: "Connect with Firecrawl OAuth or an API key for crawl, scrape, map, search & extract" },
   twentyFirst: { shortName: "21st.dev", category: "design", featured: true, description: "Find real UI components, build canvases and check interfaces" },
   higgsfield: { shortName: "Higgsfield", category: "design", featured: true, description: "Generate images and video with Higgsfield OAuth" },
+  context7: { shortName: "Context7", category: "dev", featured: true, description: "Live up-to-date library & SDK docs via OAuth or API key" },
+  deepwiki: { shortName: "DeepWiki", category: "dev", featured: true, description: "Instant GitHub repo architecture, docs & Q&A (no login required)" },
+  exa: { shortName: "Exa", category: "search", featured: true, description: "Neural web search, page fetch & research via OAuth or API key" },
+  huggingface: { shortName: "Hugging Face", category: "dev", featured: true, description: "Search models, datasets, papers & Spaces via OAuth" },
+  cloudflareDocs: { shortName: "Cloudflare Docs", category: "dev", featured: false, description: "Search official Cloudflare Workers, KV, D1 & R2 docs (no login required)" },
   twitter: { shortName: "X (Twitter)", category: "communication", featured: false, description: "Posts, bookmarks, profiles & timeline search" },
   zoom: { shortName: "Zoom", category: "communication", featured: false, description: "Meetings, recordings, transcripts & docs" },
   salesforce: { shortName: "Salesforce", category: "crm", featured: false, description: "CRM objects, leads, accounts & reports" },
@@ -390,6 +440,7 @@ export function connectorConfigured(id, value, env) {
   if (value.auth === "oauth2") {
     return Boolean(value.env?.clientId && env[value.env.clientId] && (!value.env?.clientSecret || env[value.env.clientSecret]));
   }
+  if (value.auth === "open") return true;
   if (value.auth === "upstream-oauth") {
     if (value.env?.apiKey && env[value.env.apiKey]) return true;
     return true;
@@ -413,6 +464,7 @@ export function publicConnectorList(env = null) {
       const providerApprovedOnly = value.auth === "provider-approved-oauth";
       const usePlugin = Boolean(value.local && value.auth === "oauth2");
       const authReady = !providerApprovedOnly && !usePlugin && (
+        value.auth === "open" ||
         value.auth === "upstream-oauth" ||
         (value.auth === "oauth2" && (configured === null || configured === true)) ||
         (value.auth === "api-key" && (configured === null || configured === true)) ||

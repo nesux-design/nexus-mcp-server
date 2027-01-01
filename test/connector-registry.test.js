@@ -7,7 +7,7 @@ const VALID_AUTH_MODES = new Set([
   "provider-approved-oauth",
   "oauth2",
   "api-key",
-  "bridge"
+  "bridge", "open"
 ]);
 
 test("registry exposes valid public MCP entries for every MCP-enabled connector", () => {

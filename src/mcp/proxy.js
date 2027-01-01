@@ -119,7 +119,9 @@ function buildUpstreamHeaders(request, connector, env, provider, accessToken, ex
     : null;
   const apiKey = userApiKey || serverApiKey;
 
-  if (connector.auth === "api-key" || (connector.env?.apiKey && apiKey)) {
+  if (connector.auth === "open") {
+    // Public zero-auth remote MCP server — no Authorization header required.
+  } else if (connector.auth === "api-key" || (connector.env?.apiKey && apiKey)) {
     if (apiKey) {
       const headerName = connector.userApiKeyHeader || "Authorization";
       const prefix = connector.userApiKeyPrefix || "";
