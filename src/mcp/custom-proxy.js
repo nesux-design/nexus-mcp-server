@@ -70,7 +70,13 @@ async function resolveCustomAuthHeaders(env, userId, connectorId, headers) {
       if (accessToken) headers.set("authorization", `${storedToken?.token_type || "Bearer"} ${accessToken}`);
     } else {
       const creds = await loadCustomCreds(env, userId, connectorId).catch(() => null);
-      if (creds?.type === "bearer" && creds.value) {
+      if (creds?.type === "oauth_client") {
+        // Static OAuth client credentials are only used during OAuth authorization/token exchange.
+      } else if (creds?.type === "headers" && creds.headers && typeof creds.headers === "object") {
+        for (const [hk, hv] of Object.entries(creds.headers)) {
+          if (hk && hv) headers.set(hk, String(hv));
+        }
+      } else if (creds?.type === "bearer" && creds.value) {
         headers.set("authorization", creds.value);
       } else if (creds?.type === "api_key" && creds.value) {
         headers.set(creds.headerName || "Authorization", creds.value);
@@ -130,6 +136,22 @@ async function sendCustomUpstream(env, userId, connectorId, method, body, extraH
       } catch (refreshErr) {
         console.error("Custom MCP OAuth refresh failed", connectorId, refreshErr?.message);
       }
+    }
+
+    if (upstream.status === 401 && connector.authMode === "oauth") {
+      return {
+        response: Response.json(
+          {
+            error: "provider_authorization_required",
+            connectorId,
+            oauthStartPath: `/oauth/custom/${connectorId}/start`,
+            message: "Custom MCP requires OAuth authorization. Click Connect OAuth to sign in.",
+          },
+          { status: 401, headers: { "cache-control": "no-store" } }
+        ),
+        userId,
+        connector,
+      };
     }
 
     const outHeaders = new Headers();

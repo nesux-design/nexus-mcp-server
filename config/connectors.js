@@ -29,11 +29,12 @@ export const CONNECTORS = {
   },
   googleDeveloperKnowledge: {
     name: "Google Developer Knowledge MCP",
-    auth: "api-key",
+    auth: "open",
     mcp: true,
     mcpUrl: "https://developerknowledge.googleapis.com/mcp",
     env: { apiKey: "DEVELOPERKNOWLEDGE_API_KEY" },
-    userApiKeyHeader: "x-goog-api-key"
+    userApiKeyHeader: "x-goog-api-key",
+    note: "Official Google Developer Knowledge MCP (works zero-auth; optional x-goog-api-key supported for higher quota)."
   },
   googleDrive: {
     name: "Google Drive MCP",
