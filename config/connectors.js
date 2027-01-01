@@ -13,20 +13,19 @@ export const CONNECTORS = {
   },
   vercel: {
     name: "Vercel API MCP",
-    auth: "provider-approved-oauth",
+    auth: "upstream-oauth",
     mcp: true,
     mcpUrl: "https://mcp.vercel.com",
-    oauthClientPolicy: "approved-only",
-    note: "Vercel rejects generic DCR (invalid_redirect_uri). Needs pre-approved OAuth client."
+    note: "Official Vercel remote MCP via CIMD (Client ID Metadata Document) OAuth 2.1."
   },
   netlify: { name: "Netlify API MCP", auth: "upstream-oauth", mcp: true, mcpUrl: "https://netlify-mcp.netlify.app/mcp" },
   atlassian: { name: "Atlassian Rovo MCP", auth: "upstream-oauth", mcp: true, mcpUrl: "https://mcp.atlassian.com/v2/mcp" },
   microsoft: {
     name: "Microsoft Release Communications MCP",
-    auth: "provider-approved-oauth",
+    auth: "open",
     mcp: true,
     mcpUrl: "https://www.microsoft.com/releasecommunications/mcp",
-    note: "No public OAuth protected-resource metadata; not DCR-ready."
+    note: "Official Microsoft Release Communications MCP (zero auth)."
   },
   googleDeveloperKnowledge: {
     name: "Google Developer Knowledge MCP",
@@ -128,17 +127,17 @@ export const CONNECTORS = {
   },
   canva: {
     name: "Canva MCP",
-    auth: "provider-approved-oauth",
+    auth: "upstream-oauth",
     mcp: true,
     mcpUrl: "https://mcp.canva.com/mcp",
-    note: "Canva MCP returns 400 Invalid redirect URI for generic DCR callbacks at /authorize. Use nexus-a1 direct Canva Connect OAuth (/oauth/canva) with your Canva app credentials."
+    note: "Official Canva hosted MCP via OAuth 2.1 DCR."
   },
   monday: {
     name: "monday.com MCP",
-    auth: "provider-approved-oauth",
+    auth: "upstream-oauth",
     mcp: true,
     mcpUrl: "https://mcp.monday.com/mcp",
-    note: "monday requires pre-approved redirect_uris."
+    note: "Official monday.com hosted MCP via OAuth 2.1 DCR."
   },
   hubspot: {
     name: "HubSpot MCP",
