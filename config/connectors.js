@@ -217,13 +217,13 @@ export const CONNECTORS = {
   },
   perplexity: {
     name: "Perplexity MCP",
-    auth: "api-key",
+    auth: "upstream-oauth",
     mcp: true,
     mcpUrl: "https://api.perplexity.ai/mcp",
     env: { apiKey: "PERPLEXITY_API_KEY" },
     userApiKeyHeader: "Authorization",
     userApiKeyPrefix: "Bearer ",
-    note: "Official Perplexity hosted MCP: real-time search, citations, page context, research and reasoning."
+    note: "Official Perplexity hosted MCP supports OAuth browser sign-in or PERPLEXITY_API_KEY."
   },
   firecrawl: {
     name: "Firecrawl MCP",
@@ -241,9 +241,17 @@ export const CONNECTORS = {
     auth: "upstream-oauth",
     mcp: true,
     mcpUrl: "https://21st.dev/api/mcp",
-    env: { apiKey: "TWENTY_FIRST_API_KEY" },
+    env: { apiKey: "API_KEY_21ST" },
     userApiKeyHeader: "x-api-key",
-    note: "Official 21st.dev MCP for UI inspiration, component discovery, canvases, design review and publishing."
+    note: "Official 21st.dev MCP supports OAuth browser sign-in or API_KEY_21ST."
+  },
+  higgsfield: {
+    name: "Higgsfield MCP",
+    auth: "upstream-oauth",
+    mcp: true,
+    mcpUrl: "https://mcp.higgsfield.ai/mcp",
+    env: {},
+    note: "Official Higgsfield hosted MCP supports OAuth browser sign-in."
   },
 
   twitter: {
@@ -358,6 +366,7 @@ const CONNECTOR_META = {
   perplexity: { shortName: "Perplexity", category: "search", featured: true, description: "Live search, citations, page context, research and reasoning" },
   firecrawl: { shortName: "Firecrawl", category: "search", featured: true, description: "Connect with Firecrawl OAuth or an API key for crawl, scrape, map, search & extract" },
   twentyFirst: { shortName: "21st.dev", category: "design", featured: true, description: "Find real UI components, build canvases and check interfaces" },
+  higgsfield: { shortName: "Higgsfield", category: "design", featured: true, description: "Generate images and video with Higgsfield OAuth" },
   twitter: { shortName: "X (Twitter)", category: "communication", featured: false, description: "Posts, bookmarks, profiles & timeline search" },
   zoom: { shortName: "Zoom", category: "communication", featured: false, description: "Meetings, recordings, transcripts & docs" },
   salesforce: { shortName: "Salesforce", category: "crm", featured: false, description: "CRM objects, leads, accounts & reports" },
