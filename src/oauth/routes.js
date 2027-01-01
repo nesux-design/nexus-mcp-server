@@ -43,6 +43,17 @@ const PATH_TO_PROVIDER = {
   x: "twitter",
   zoom: "zoom",
   salesforce: "salesforce",
+  youcom: "youcom",
+  tinyfish: "tinyfish",
+  perplexity: "perplexity",
+  firecrawl: "firecrawl",
+  twentyFirst: "twentyFirst",
+  higgsfield: "higgsfield",
+  context7: "context7",
+  deepwiki: "deepwiki",
+  exa: "exa",
+  huggingface: "huggingface",
+  cloudflareDocs: "cloudflareDocs",
 };
 
 const STATE_TTL_SECONDS = 600;
@@ -214,7 +225,13 @@ export async function startUpstreamMcpOAuth(request, env, provider, userId, mcpA
     } catch (e) {
       const msg = e?.message || String(e);
       if (/invalid_redirect_uri|redirect_uris are not allowed|registration_not_supported|403|Forbidden/i.test(msg)) {
-        if (connector.env?.clientId && env[connector.env.clientId]) {
+        if (discovery.cimdSupported) {
+          registration = {
+            clientId: new URL("/.well-known/mcp-client.json", request.url).toString(),
+            clientSecret: null,
+            tokenEndpointAuthMethod: "none",
+          };
+        } else if (connector.env?.clientId && env[connector.env.clientId]) {
           registration = {
             clientId: env[connector.env.clientId],
             clientSecret: connector.env.clientSecret ? env[connector.env.clientSecret] || null : null,
