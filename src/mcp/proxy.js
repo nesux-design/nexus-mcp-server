@@ -121,10 +121,12 @@ function buildUpstreamHeaders(request, connector, env, provider, accessToken, ex
 
   if (connector.auth === "open") {
     // Public zero-auth remote MCP server — no Authorization header required.
-  } else if (connector.auth === "api-key" || (connector.env?.apiKey && apiKey)) {
+  } else if (connector.auth === "api-key" || ((connector.env?.apiKey || userApiKey) && apiKey)) {
     if (apiKey) {
       const headerName = connector.userApiKeyHeader || "Authorization";
-      const prefix = connector.userApiKeyPrefix || "";
+      const prefix = connector.userApiKeyHeader
+        ? (connector.userApiKeyPrefix || "")
+        : (connector.userApiKeyPrefix || "Bearer ");
       headers.set(headerName, `${prefix}${apiKey}`);
     } else if (connector.auth === "api-key" && provider !== "tinyfishApi") {
       return null;
@@ -133,7 +135,7 @@ function buildUpstreamHeaders(request, connector, env, provider, accessToken, ex
     throw new Error("Google Developer Knowledge API key is not configured");
   } else if (provider === "youcom" && env.YOU_API_KEY) {
     headers.set("authorization", `Bearer ${env.YOU_API_KEY}`);
-  } else if (connector.auth === "upstream-oauth" || connector.auth === "oauth2") {
+  } else if (connector.auth === "upstream-oauth" || connector.auth === "oauth2" || connector.auth === "provider-approved-oauth") {
     if (!accessToken) return null;
     headers.set("authorization", `Bearer ${accessToken}`);
   }
@@ -188,9 +190,9 @@ async function fetchUpstreamMcp(
   }
 
   let userApiKey = null;
-  if ((connector.auth === "api-key" || connector.env?.apiKey) && userId) {
+  if ((connector.auth === "api-key" || connector.env?.apiKey || connector.mcpUrl) && userId) {
     const secret = env.NEXUS_TOKEN_ENCRYPTION_SECRET || env.NEXUS_INTERNAL_AUTH_SECRET;
-    if (secret && env?.TOKENS_KV) {
+    if (secret && (env?.OAUTH_CODES || env?.TOKENS_KV)) {
       const credential = await loadTokens(env, `connector-creds:${provider}`, userId, secret).catch(() => null);
       userApiKey = typeof credential?.apiKey === "string" ? credential.apiKey : null;
     }
