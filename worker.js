@@ -54,7 +54,7 @@ async function resolveConnectorState(env, userId, item) {
     userId ? readLastOAuthError(env, userId, item.id) : null
   ]);
   let hasUserApiKey = false;
-  if ((cfg.auth === "api-key" || cfg.env?.apiKey) && userId && secret && env?.TOKENS_KV) {
+  if ((cfg.auth === "api-key" || cfg.env?.apiKey || cfg.mcpUrl) && userId && secret && (env?.OAUTH_CODES || env?.TOKENS_KV)) {
     const credential = await loadTokens(env, `connector-creds:${item.id}`, userId, secret).catch(() => null);
     hasUserApiKey = Boolean(credential?.apiKey);
   }
@@ -221,8 +221,8 @@ export default {
         if (!userId) return Response.json({ error: "Unauthorized" }, { status: 401, headers: jsonHeaders(requestId) });
         const id = credentialMatch[1];
         const cfg = CONNECTORS[id];
-        if (!cfg || cfg.auth !== "api-key" && cfg.auth !== "upstream-oauth") {
-          return Response.json({ error: "This connector does not accept a user API key" }, { status: 400, headers: jsonHeaders(requestId) });
+        if (!cfg || (cfg.auth !== "api-key" && cfg.auth !== "upstream-oauth" && !cfg.mcpUrl)) {
+          return Response.json({ error: "This connector does not accept a user API key or Bearer token" }, { status: 400, headers: jsonHeaders(requestId) });
         }
         let body;
         try { body = await request.json(); }
